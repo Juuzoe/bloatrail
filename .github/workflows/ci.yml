@@ -76,7 +76,7 @@ jobs:
           - rust: "1.85.0"
             what: CLI
             args: --all-targets
-          - rust: "1.86.0"
+          - rust: "1.95.0"
             what: desktop app
             args: --features gui
     steps:

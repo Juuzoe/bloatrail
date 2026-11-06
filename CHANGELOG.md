@@ -2,6 +2,25 @@
 
 Notable changes to Bloatrail. Versions follow [semantic versioning](https://semver.org).
 
+## Unreleased
+
+### The desktop app moves to eframe 0.37
+
+- The two `quick-xml` advisories that `.cargo/audit.toml` acknowledged
+  (RUSTSEC-2026-0194, RUSTSEC-2026-0195) are fixed rather than ignored. They
+  reached the build through eframe 0.29's Linux accessibility bridge; the
+  bridge in 0.37 parses its D-Bus interface descriptions without `quick-xml`,
+  and the ignore list is empty again. The CLI was never affected.
+- The app draws through wgpu, eframe's default renderer since 0.34, instead of
+  OpenGL: Direct3D 12 on Windows and Metal on macOS, where the release
+  archives ship it.
+- The Move to Recycle Bin confirmation sits above the dimmed backdrop. It used
+  to share the backdrop's layer and could be drawn under it, dimming its own
+  text and buttons along with the window behind.
+- Dragging the details panel's edge past its minimum width closes it, which
+  clears the selection the way its Close button does.
+- The desktop app needs Rust 1.95, up from 1.86. The CLI still builds on 1.85.
+
 ## 0.4.0
 
 ### `bloatrail growth`: what grew, and when the volume runs out

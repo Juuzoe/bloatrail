@@ -397,7 +397,7 @@ cargo build --release --features gui     # the CLI and the desktop app
 The binaries land in `target/release/`. Copy them onto your `PATH`, or install
 the CLI with `cargo install --path .`.
 
-The CLI needs Rust 1.85 or newer; the desktop app needs 1.86, because its
+The CLI needs Rust 1.85 or newer; the desktop app needs 1.95, because its
 window and dialog dependencies ask for it. Both numbers are checked in CI
 against the committed lockfile. Nothing else is required: the Docker
 integration is optional and skips itself when Docker is absent.
