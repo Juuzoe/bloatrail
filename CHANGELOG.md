@@ -21,6 +21,15 @@ Notable changes to Bloatrail. Versions follow [semantic versioning](https://semv
   clears the selection the way its Close button does.
 - The desktop app needs Rust 1.95, up from 1.86. The CLI still builds on 1.85.
 
+### Installing
+
+- `brew install juuzoe/tap/bloatrail` installs from the new
+  [Juuzoe/homebrew-tap](https://github.com/Juuzoe/homebrew-tap), on macOS (the
+  CLI and the desktop app) and Linux (the CLI). The tap's workflow installs the
+  formula and runs its test on both before anyone else does.
+- The winget manifests follow the 1.28 schema that winget-pkgs asks for, and
+  0.4.0 is submitted there as `Juuzoe.Bloatrail`.
+
 ## 0.4.0
 
 ### `bloatrail growth`: what grew, and when the volume runs out

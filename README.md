@@ -38,6 +38,12 @@ curl -fsSL https://raw.githubusercontent.com/Juuzoe/bloatrail/main/install.sh | 
 irm https://raw.githubusercontent.com/Juuzoe/bloatrail/main/install.ps1 | iex
 ```
 
+**Homebrew (macOS and Linux)**
+
+```sh
+brew install juuzoe/tap/bloatrail
+```
+
 **Scoop (Windows)**
 
 ```powershell
