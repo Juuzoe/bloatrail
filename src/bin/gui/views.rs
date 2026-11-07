@@ -88,7 +88,11 @@ fn dim(ui: &egui::Ui, text: impl Into<String>) -> RichText {
 // ---------------------------------------------------------------------------
 
 impl eframe::App for App {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    /// Everything that is not drawing. While the window is minimised eframe
+    /// skips `ui` but still runs this whenever a repaint is requested, which
+    /// the workers do when they finish, so a removal that ends behind a
+    /// minimised window still clears `cleaning` and honours a pending close.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll();
         #[cfg(feature = "screenshots")]
         self.drive_shot(ctx);
@@ -105,47 +109,59 @@ impl eframe::App for App {
         if self.close_after_clean && !self.cleaning {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
+    }
 
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        // A handle for the workers and the dialog, which outlive the borrow of
+        // `ui` that each panel closure holds.
+        let ctx = ui.ctx().clone();
         let bundle = self.bundle();
         let modal = self.confirm_open;
 
-        egui::TopBottomPanel::top("toolbar")
-            .exact_height(44.0)
-            .show(ctx, |ui| {
-                ui.add_enabled_ui(!modal, |ui| toolbar(self, ui, ctx));
-            });
+        egui::Panel::top("toolbar").exact_size(44.0).show(ui, |ui| {
+            ui.add_enabled_ui(!modal, |ui| toolbar(self, ui, &ctx));
+        });
 
-        egui::TopBottomPanel::bottom("status")
-            .exact_height(26.0)
-            .show(ctx, |ui| {
+        egui::Panel::bottom("status")
+            .exact_size(26.0)
+            .show(ui, |ui| {
                 status_bar(self, bundle.as_deref(), ui);
             });
 
-        egui::SidePanel::left("nav")
+        egui::Panel::left("nav")
             .resizable(false)
-            .exact_width(150.0)
-            .show(ctx, |ui| {
+            .exact_size(150.0)
+            .show(ui, |ui| {
                 ui.add_enabled_ui(!modal, |ui| nav(self, bundle.is_some(), ui));
             });
 
-        let details_open =
+        let showing_details =
             bundle.is_some() && self.selected_node.is_some() && self.view == View::Overview;
-        egui::SidePanel::right("details")
+        let mut details_open = showing_details;
+        egui::Panel::right("details")
             .resizable(true)
-            .default_width(330.0)
-            .width_range(260.0..=460.0)
-            .show_animated(ctx, details_open, |ui| {
+            // Reopening by drag would bring back an empty panel: what it shows
+            // is the selected row, and only a click on a row selects one.
+            .drag_to_open(false)
+            .default_size(330.0)
+            .size_range(260.0..=460.0)
+            .show_collapsible(ui, &mut details_open, |ui| {
                 if let (Some(bundle), Some(id)) = (bundle.as_deref(), self.selected_node) {
                     ui.add_enabled_ui(!modal, |ui| details(self, bundle, id, ui));
                 }
             });
+        // Dragging the edge past its minimum closes the panel; treat that the
+        // way the panel's own Close button is treated.
+        if showing_details && !details_open {
+            self.selected_node = None;
+        }
 
-        egui::CentralPanel::default().show(ctx, |ui| {
+        egui::CentralPanel::default().show(ui, |ui| {
             ui.add_enabled_ui(!modal, |ui| match (&bundle, self.is_scanning()) {
                 (_, true) => progress(self, ui),
                 (Some(bundle), false) => match self.view {
                     View::Overview => overview(self, bundle, ui),
-                    View::Cleanup => cleanup(self, bundle, ui, ctx),
+                    View::Cleanup => cleanup(self, bundle, ui, &ctx),
                     View::Largest => largest(self, bundle, ui),
                     View::Growth => growth(self, bundle, ui),
                 },
@@ -155,7 +171,7 @@ impl eframe::App for App {
 
         if self.confirm_open {
             if let Some(bundle) = bundle.clone() {
-                confirm_dialog(self, &bundle, ctx);
+                confirm_dialog(self, &bundle, &ctx);
             } else {
                 self.confirm_open = false;
             }
@@ -227,7 +243,7 @@ fn nav(app: &mut App, has_data: bool, ui: &mut egui::Ui) {
         let enabled = has_data || view == View::Overview;
         let selected = app.view == view;
         if ui
-            .add_enabled(enabled, egui::SelectableLabel::new(selected, label))
+            .add_enabled(enabled, egui::Button::selectable(selected, label))
             .clicked()
         {
             app.view = view;
@@ -837,9 +853,9 @@ fn confirm_dialog(app: &mut App, bundle: &Arc<Bundle>, ctx: &egui::Context) {
     // Dim everything behind the dialog.
     let painter = ctx.layer_painter(egui::LayerId::new(
         egui::Order::Middle,
-        egui::Id::new("confirm-dim"),
+        egui::Id::unique("confirm-dim"),
     ));
-    painter.rect_filled(ctx.screen_rect(), 0.0, Color32::from_black_alpha(90));
+    painter.rect_filled(ctx.viewport_rect(), 0.0, Color32::from_black_alpha(90));
 
     if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
         app.confirm_open = false;
@@ -854,6 +870,9 @@ fn confirm_dialog(app: &mut App, bundle: &Arc<Bundle>, ctx: &egui::Context) {
         .collect();
 
     egui::Window::new("Move to Recycle Bin")
+        // Above the dimming layer, which shares `Order::Middle` with windows:
+        // egui does not promise how two layers of one order stack.
+        .order(egui::Order::Foreground)
         .collapsible(false)
         .resizable(false)
         .anchor(Align2::CENTER_CENTER, [0.0, 0.0])

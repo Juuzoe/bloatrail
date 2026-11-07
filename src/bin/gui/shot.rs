@@ -8,7 +8,8 @@
 //! Undocumented on purpose: it is test scaffolding, not a feature.
 
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::{Duration, Instant};
 
 use eframe::egui;
 
@@ -17,9 +18,9 @@ use crate::app::{App, View};
 /// Where the driver is in its walk through the app.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Stage {
-    Settle(u8),
+    Settle(Duration),
     Request(&'static str),
-    Wait(&'static str),
+    Wait,
     StartScan,
     WaitReady,
     PrepareOverview,
@@ -40,6 +41,16 @@ enum Stage {
 /// nothing to preview, say) would keep the window open forever.
 const WAIT_LIMIT: u32 = 2_000;
 
+/// How long the window gets to appear before the first capture.
+const STARTUP_SETTLE: Duration = Duration::from_millis(1_000);
+
+/// How long a view gets to finish animating before it is captured: panels
+/// slide and windows fade over `Style::animation_time` (0.2 s by default).
+/// Measured in time rather than frames, because animations request frames as
+/// fast as the display refreshes, so a frame count means less on a 144 Hz
+/// monitor than on a 60 Hz one.
+const VIEW_SETTLE: Duration = Duration::from_millis(500);
+
 /// Scripted sequence of stages after each capture completes.
 pub struct ShotDriver {
     dir: PathBuf,
@@ -47,6 +58,11 @@ pub struct ShotDriver {
     stage: Stage,
     queue: Vec<Stage>,
     waited: u32,
+    /// When the current `Settle` stage began.
+    settle_started: Option<Instant>,
+    /// Signalled by the screenshot callback once a PNG is on disk.
+    saved_tx: Sender<()>,
+    saved_rx: Receiver<()>,
 }
 
 impl ShotDriver {
@@ -56,47 +72,51 @@ impl ShotDriver {
         let scan = std::env::var_os("BLOATRAIL_SHOT_SCAN").map(PathBuf::from);
 
         // `Request` transitions into its own `Wait`, so waits are not queued.
-        let mut queue = vec![Stage::Settle(20), Stage::Request("idle")];
+        let mut queue = vec![Stage::Settle(STARTUP_SETTLE), Stage::Request("idle")];
         if scan.is_some() {
             queue.extend([
                 Stage::StartScan,
                 Stage::WaitReady,
                 Stage::PrepareOverview,
-                Stage::Settle(8),
+                Stage::Settle(VIEW_SETTLE),
                 Stage::Request("overview"),
                 Stage::PrepareCleanup,
-                Stage::Settle(8),
+                Stage::Settle(VIEW_SETTLE),
                 Stage::Request("cleanup"),
                 // Exercise the preview and confirmation paths; the preview is
                 // a dry run and the dialog is closed without confirming, so
                 // nothing on disk changes.
                 Stage::RunPreview,
                 Stage::WaitReport,
-                Stage::Settle(8),
+                Stage::Settle(VIEW_SETTLE),
                 Stage::Request("cleanup-preview"),
                 Stage::OpenConfirm,
-                Stage::Settle(8),
+                Stage::Settle(VIEW_SETTLE),
                 Stage::Request("confirm"),
                 Stage::CloseConfirm,
                 Stage::PrepareLargest,
-                Stage::Settle(8),
+                Stage::Settle(VIEW_SETTLE),
                 Stage::Request("largest"),
                 // Shows whatever history the store holds for the scanned
                 // folder; `docs/demo/seed-history.py` gives a fixture a past.
                 Stage::PrepareGrowth,
-                Stage::Settle(8),
+                Stage::Settle(VIEW_SETTLE),
                 Stage::Request("growth"),
             ]);
         }
         queue.push(Stage::Close);
         queue.reverse(); // popped from the back
 
+        let (saved_tx, saved_rx) = mpsc::channel();
         Some(ShotDriver {
             dir,
             scan,
             stage: Stage::Done,
             queue,
             waited: 0,
+            settle_started: None,
+            saved_tx,
+            saved_rx,
         })
     }
 
@@ -125,33 +145,29 @@ impl App {
             driver.advance();
         }
 
-        // Collect any screenshot events delivered this frame.
-        let images: Vec<Arc<egui::ColorImage>> = ctx.input(|input| {
-            input
-                .events
-                .iter()
-                .filter_map(|event| match event {
-                    egui::Event::Screenshot { image, .. } => Some(Arc::clone(image)),
-                    _ => None,
-                })
-                .collect()
-        });
-
         match driver.stage {
-            Stage::Settle(frames) => {
-                if frames == 0 {
+            Stage::Settle(duration) => {
+                let started = *driver.settle_started.get_or_insert_with(Instant::now);
+                if started.elapsed() >= duration {
+                    driver.settle_started = None;
                     driver.advance();
-                } else {
-                    driver.stage = Stage::Settle(frames - 1);
                 }
             }
             Stage::Request(name) => {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot);
-                driver.stage = Stage::Wait(name);
+                // The image arrives in a callback after the next frame is
+                // rendered, which saves it and wakes the frame loop.
+                let path = driver.dir.join(format!("{name}.png"));
+                let saved = driver.saved_tx.clone();
+                let repaint = ctx.clone();
+                ctx.request_screenshot(move |image| {
+                    save_png(&image, &path);
+                    let _ = saved.send(());
+                    repaint.request_repaint();
+                });
+                driver.stage = Stage::Wait;
             }
-            Stage::Wait(name) => {
-                if let Some(image) = images.first() {
-                    save_png(image, &driver.dir.join(format!("{name}.png")));
+            Stage::Wait => {
+                if driver.saved_rx.try_recv().is_ok() {
                     driver.advance();
                 } else if driver.stalled() {
                     driver.stage = Stage::Close;

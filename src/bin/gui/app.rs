@@ -449,17 +449,17 @@ fn configure_style(ctx: &egui::Context) {
     ctx.all_styles_mut(|style| {
         style.spacing.item_spacing = egui::vec2(8.0, 6.0);
         style.spacing.button_padding = egui::vec2(12.0, 5.0);
-        style.spacing.menu_margin = egui::Margin::same(8.0);
+        style.spacing.menu_margin = egui::Margin::same(8);
         style.spacing.scroll = egui::style::ScrollStyle::solid();
 
-        let rounding = egui::Rounding::same(2.0);
-        style.visuals.widgets.noninteractive.rounding = rounding;
-        style.visuals.widgets.inactive.rounding = rounding;
-        style.visuals.widgets.hovered.rounding = rounding;
-        style.visuals.widgets.active.rounding = rounding;
-        style.visuals.widgets.open.rounding = rounding;
-        style.visuals.window_rounding = egui::Rounding::same(4.0);
-        style.visuals.menu_rounding = egui::Rounding::same(2.0);
+        let corners = egui::CornerRadius::same(2);
+        style.visuals.widgets.noninteractive.corner_radius = corners;
+        style.visuals.widgets.inactive.corner_radius = corners;
+        style.visuals.widgets.hovered.corner_radius = corners;
+        style.visuals.widgets.active.corner_radius = corners;
+        style.visuals.widgets.open.corner_radius = corners;
+        style.visuals.window_corner_radius = egui::CornerRadius::same(4);
+        style.visuals.menu_corner_radius = egui::CornerRadius::same(2);
 
         // Focus states must be visible for keyboard use.
         style.visuals.selection.stroke.width = 1.0;

@@ -12,7 +12,7 @@ cargo build
 cargo test
 ```
 
-Rust 1.85 or newer for the CLI, 1.86 for the desktop app. No other tooling is
+Rust 1.85 or newer for the CLI, 1.95 for the desktop app. No other tooling is
 required.
 
 ## Before you open a pull request
