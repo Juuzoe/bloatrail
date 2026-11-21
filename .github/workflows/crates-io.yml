@@ -29,11 +29,13 @@ jobs:
 
       - name: Resolve the tag
         id: resolve
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
           # Tolerate a stray space and a missing or present leading "v", so the
           # difference between 0.3.0 and v0.3.0 is not a failed run.
-          raw=$(printf '%s' '${{ inputs.tag }}' | tr -d '[:space:]')
+          raw=$(printf '%s' "$INPUT_TAG" | tr -d '[:space:]')
 
           # Empty means the newest tag, which is what this is nearly always
           # run for. Typing a version that does not exist should not be the
@@ -59,16 +61,20 @@ jobs:
           echo "Publishing $tag ($(git rev-parse --short "$tag^{commit}"))"
 
       - name: Check out the tag
-        run: git checkout --detach "${{ steps.resolve.outputs.tag }}"
+        env:
+          TAG: ${{ steps.resolve.outputs.tag }}
+        run: git checkout --detach "$TAG"
 
       - uses: dtolnay/rust-toolchain@stable
 
       # Cheaper to fail here than halfway through an upload that cannot be
       # undone: a published version can be yanked but never replaced.
       - name: Check the tag matches Cargo.toml
+        env:
+          TAG: ${{ steps.resolve.outputs.tag }}
         run: |
           set -euo pipefail
-          tag='${{ steps.resolve.outputs.tag }}'
+          tag="$TAG"
           manifest=$(sed -n '/^\[package\]/,/^\[/ s/^version *= *"\([^"]*\)".*/\1/p' Cargo.toml | head -n 1)
           echo "tag=$tag  Cargo.toml=$manifest"
           if [ "$tag" != "v$manifest" ]; then
