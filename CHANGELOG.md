@@ -2,7 +2,7 @@
 
 Notable changes to Bloatrail. Versions follow [semantic versioning](https://semver.org).
 
-## Unreleased
+## 0.5.0
 
 ### The desktop app moves to eframe 0.37
 
