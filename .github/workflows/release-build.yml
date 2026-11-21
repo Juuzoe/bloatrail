@@ -97,9 +97,11 @@ jobs:
 
       - name: Package (tar.gz)
         if: matrix.archive == 'tar.gz'
+        env:
+          VERSION: ${{ github.ref_type == 'tag' && github.ref_name || format('dev-{0}', github.sha) }}
         run: |
           set -euo pipefail
-          version='${{ github.ref_type == 'tag' && github.ref_name || format('dev-{0}', github.sha) }}'
+          version="$VERSION"
           staging="bloatrail-${version}-${{ matrix.target }}"
           mkdir -p "$staging"
           cp "target/${{ matrix.target }}/release/bloatrail" "$staging/"
@@ -114,9 +116,11 @@ jobs:
       - name: Package (zip)
         if: matrix.archive == 'zip'
         shell: pwsh
+        env:
+          VERSION: ${{ github.ref_type == 'tag' && github.ref_name || format('dev-{0}', github.sha) }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $version = if ('${{ github.ref_type }}' -eq 'tag') { '${{ github.ref_name }}' } else { "dev-${{ github.sha }}" }
+          $version = $env:VERSION
           $staging = "bloatrail-$version-${{ matrix.target }}"
           New-Item -ItemType Directory -Force -Path $staging | Out-Null
           Copy-Item "target/${{ matrix.target }}/release/bloatrail.exe" $staging
