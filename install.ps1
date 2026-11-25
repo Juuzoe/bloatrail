@@ -252,6 +252,7 @@ function Add-ToUserPath {
     # writing the expanded result back would replace entries like
     # %JAVA_HOME%\bin with whatever they happen to point at today. Read and
     # write through the registry instead, preserving the value's kind.
+    $written = $false
     $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
     try {
         $current = $key.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
@@ -260,10 +261,36 @@ function Add-ToUserPath {
         $entries = @($current -split ';' | Where-Object { $_ })
         if ($entries -notcontains $Directory) {
             $key.SetValue('Path', (($entries + $Directory) -join ';'), $kind)
+            $written = $true
             Write-Host "Added $Directory to your PATH"
         }
     } finally {
         if ($key) { $key.Dispose() }
+    }
+
+    # Tell running programs (Explorer, Terminal, VS Code) that the environment
+    # changed, so new processes they start see the new PATH without a logout.
+    # Best effort: a failure here must not fail the install.
+    if ($written) {
+        try {
+            if (-not ('Bloatrail.NativeMethods' -as [type])) {
+                Add-Type -Namespace Bloatrail -Name NativeMethods -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("user32.dll", SetLastError = true, CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+public static extern System.IntPtr SendMessageTimeout(
+    System.IntPtr hWnd, uint Msg, System.UIntPtr wParam, string lParam,
+    uint fuFlags, uint uTimeout, out System.UIntPtr lpdwResult);
+'@
+            }
+            $HWND_BROADCAST = [IntPtr]0xffff
+            $WM_SETTINGCHANGE = 0x1A
+            $SMTO_ABORTIFHUNG = 0x2
+            $result = [UIntPtr]::Zero
+            [void][Bloatrail.NativeMethods]::SendMessageTimeout(
+                $HWND_BROADCAST, $WM_SETTINGCHANGE, [UIntPtr]::Zero, 'Environment',
+                $SMTO_ABORTIFHUNG, 5000, [ref]$result)
+        } catch {
+            Write-Warning "Could not notify running programs of the PATH change; open a new terminal or sign out and in to pick it up. ($($_.Exception.Message))"
+        }
     }
 
     # Make it usable in this session too, so the next line of advice works.
