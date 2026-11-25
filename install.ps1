@@ -6,8 +6,8 @@
     irm https://raw.githubusercontent.com/Juuzoe/bloatrail/main/install.ps1 | iex
 
     Downloads the release archive for this machine, checks it against the
-    published checksum and, when the GitHub CLI is installed, against the
-    signed build provenance, then copies the binaries into place. Nothing is
+    published checksum and, for releases after 0.5.0, against the signed
+    build provenance using the GitHub CLI, then copies the binaries into place. Nothing is
     installed system-wide and no registry keys are written beyond the user's
     PATH.
 
@@ -16,7 +16,8 @@
 
       $env:BLOATRAIL_VERSION      = 'v0.5.0'   # install a specific tag
       $env:BLOATRAIL_INSTALL_DIR  = 'C:\tools' # install somewhere else
-      $env:BLOATRAIL_NO_VERIFY    = '1'        # proceed without a checksum
+      $env:BLOATRAIL_NO_VERIFY    = '1'        # proceed without a checksum or,
+                                               # after 0.5.0, without provenance
 #>
 
 # Everything lives in a function so that `iex` does not leave StrictMode and
@@ -152,37 +153,54 @@ function Install-Bloatrail {
         # checks that signature. Native commands run with ErrorActionPreference
         # relaxed so that Windows PowerShell does not turn their stderr into a
         # terminating error; the exit code decides.
-        $gh = Get-Command gh -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-        $ghReady = $false
-        if ($gh) {
-            $saved = $ErrorActionPreference
-            $ErrorActionPreference = 'Continue'
-            try {
-                & $gh.Source attestation verify --help *> $null
-                $ghReady = ($LASTEXITCODE -eq 0)
-            } catch {
-                $ghReady = $false
-            } finally {
-                $ErrorActionPreference = $saved
-            }
+        #
+        # Releases up to 0.5.0 were published before provenance was signed, so
+        # for them alone the checksum is all there is. A tag that cannot be read
+        # as MAJOR.MINOR.PATCH is treated as new, so an odd name never relaxes
+        # the check.
+        $plain = ($Version -replace '^v', '') -replace '[-+].*$', ''
+        $hasProvenance = $true
+        if ($plain -match '^\d+\.\d+\.\d+$' -and [version]$plain -le [version]'0.5.0') {
+            $hasProvenance = $false
         }
 
-        if (-not $ghReady) {
-            Write-Warning ("Build provenance not checked: the GitHub CLI (gh 2.49 or newer) is not installed.`n" +
-                "Relying on the checksum alone. To check that the archive was built by this repository's release workflow, install gh and re-run, or see https://github.com/$repo#verifying-a-release")
+        if (-not $hasProvenance) {
+            Write-Warning "Build provenance not checked: $Version predates signed provenance (releases up to 0.5.0 have none). Relying on the checksum alone."
         } else {
-            $bundle = Join-Path $temp 'provenance.sigstore.jsonl'
-            $haveBundle = $true
-            try {
-                Invoke-WebRequest -Uri "https://github.com/$repo/releases/download/$Version/provenance.sigstore.jsonl" -OutFile $bundle -UseBasicParsing
-            } catch {
-                $haveBundle = $false
+            # From here a missing check is treated like a missing checksum:
+            # anyone able to replace the archive could also delete the bundle.
+            $provenanceReason = $null
+            $gh = Get-Command gh -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+            $ghReady = $false
+            if ($gh) {
+                $saved = $ErrorActionPreference
+                $ErrorActionPreference = 'Continue'
+                try {
+                    & $gh.Source attestation verify --help *> $null
+                    $ghReady = ($LASTEXITCODE -eq 0)
+                } catch {
+                    $ghReady = $false
+                } finally {
+                    $ErrorActionPreference = $saved
+                }
             }
 
-            # Releases up to 0.5.0 publish no bundle, so its absence is reported
-            # rather than fatal. A bundle that is present but fails is always fatal.
-            if (-not $haveBundle) {
-                Write-Warning "Build provenance not checked: $Version publishes no provenance bundle (releases up to 0.5.0 have none). Relying on the checksum alone."
+            $bundle = Join-Path $temp 'provenance.sigstore.jsonl'
+            if (-not $ghReady) {
+                $provenanceReason = 'checking the signed build provenance needs the GitHub CLI (gh 2.49 or newer), which is not installed. Install it from https://cli.github.com and re-run'
+            } else {
+                try {
+                    Invoke-WebRequest -Uri "https://github.com/$repo/releases/download/$Version/provenance.sigstore.jsonl" -OutFile $bundle -UseBasicParsing
+                } catch {
+                    $provenanceReason = 'the provenance bundle (provenance.sigstore.jsonl) is missing from the release or could not be downloaded'
+                }
+            }
+
+            if ($provenanceReason) {
+                if (-not $NoVerify) {
+                    throw "Cannot verify the download: $provenanceReason`nSet `$env:BLOATRAIL_NO_VERIFY = '1' to install anyway, or check it by hand: https://github.com/$repo#verifying-a-release"
+                }
+                Write-Warning "Installing without verifying build provenance: $provenanceReason"
             } else {
                 $saved = $ErrorActionPreference
                 $ErrorActionPreference = 'Continue'

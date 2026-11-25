@@ -4,12 +4,13 @@
 #   curl -fsSL https://raw.githubusercontent.com/Juuzoe/bloatrail/main/install.sh | sh
 #
 # Downloads the release archive for this machine, checks it against the
-# published checksum and, when the GitHub CLI is installed, against the signed
-# build provenance, then copies the binaries into place.
+# published checksum and, for releases after 0.5.0, against the signed build
+# provenance using the GitHub CLI, then copies the binaries into place.
 #
 #   BLOATRAIL_VERSION       install a specific tag instead of the latest
 #   BLOATRAIL_INSTALL_DIR   install somewhere other than the default
-#   BLOATRAIL_NO_VERIFY=1   proceed even if the checksum cannot be checked
+#   BLOATRAIL_NO_VERIFY=1   proceed even if the checksum or, for releases after
+#                           0.5.0, the build provenance cannot be checked
 
 set -eu
 
@@ -156,6 +157,26 @@ The download does not match what the release publishes. Nothing was installed."
     info "Checksum verified"
 }
 
+# True for every release after 0.5.0, the first ones to carry a signed
+# provenance bundle. A tag that cannot be read as MAJOR.MINOR.PATCH is treated
+# as new, so an odd name never relaxes the check.
+publishes_provenance() {
+    v=${1#v}
+    v=${v%%[-+]*}
+    case "$v" in
+        *.*.*) ;;
+        *) return 0 ;;
+    esac
+    major=${v%%.*}
+    rest=${v#*.}
+    minor=${rest%%.*}
+    patch=${rest#*.}
+    case "$major$minor$patch" in
+        "" | *[!0-9]*) return 0 ;;
+    esac
+    [ "$major" -gt 0 ] || [ "$minor" -gt 5 ] || { [ "$minor" -eq 5 ] && [ "$patch" -gt 0 ]; }
+}
+
 # The checksum file comes from the same release as the archive, so it catches
 # corruption but not a deliberate swap of both. The provenance bundle is signed
 # by the release workflow itself, and the GitHub CLI checks that signature.
@@ -163,21 +184,29 @@ verify_provenance() {
     archive_path="$1"
     archive_name="$2"
     bundle="$3"
+    release="$4"
 
-    if ! command -v gh >/dev/null 2>&1 ||
-        ! gh attestation verify --help >/dev/null 2>&1; then
-        warn "build provenance not checked: the GitHub CLI (gh 2.49 or newer) is not installed.
-  Relying on the checksum alone. To check that the archive was built by this
-  repository's release workflow, install gh and re-run, or see
-  https://github.com/$REPO#verifying-a-release"
+    # Releases up to 0.5.0 were published before provenance was signed, so for
+    # them alone the checksum is all there is.
+    if ! publishes_provenance "$release"; then
+        warn "build provenance not checked: $release predates signed provenance
+  (releases up to 0.5.0 have none). Relying on the checksum alone."
         return
     fi
 
-    # Releases up to 0.5.0 publish no bundle, so its absence is reported
-    # rather than fatal. A bundle that is present but fails is always fatal.
+    # From then on a missing check is treated like a missing checksum: anyone
+    # able to replace the archive could also delete the bundle.
+    if ! command -v gh >/dev/null 2>&1 ||
+        ! gh attestation verify --help >/dev/null 2>&1; then
+        unverified "checking the signed build provenance needs the GitHub CLI
+(gh 2.49 or newer), which is not installed. Install it from https://cli.github.com
+and re-run"
+        return
+    fi
+
     if [ ! -s "$bundle" ]; then
-        warn "build provenance not checked: $version publishes no provenance bundle
-  (releases up to 0.5.0 have none). Relying on the checksum alone."
+        unverified "the provenance bundle (provenance.sigstore.jsonl) is missing from
+the release or could not be downloaded"
         return
     fi
 
@@ -247,7 +276,7 @@ Check https://github.com/$REPO/releases for the available builds."
         curl -fsSL "https://github.com/$REPO/releases/download/$version/provenance.sigstore.jsonl" \
             -o "$tmp/provenance.sigstore.jsonl" 2>/dev/null || true
     fi
-    verify_provenance "$tmp/$archive" "$archive" "$tmp/provenance.sigstore.jsonl"
+    verify_provenance "$tmp/$archive" "$archive" "$tmp/provenance.sigstore.jsonl" "$version"
 
     tar xzf "$tmp/$archive" -C "$tmp"
     payload="$tmp/$BIN-$version-$target"

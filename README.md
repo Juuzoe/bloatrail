@@ -76,15 +76,17 @@ signed through Sigstore with a certificate that names this repository and
 What the install scripts check, in order, before extracting anything:
 
 1. The archive's SHA-256 matches its line in `SHA256SUMS`.
-2. If the [GitHub CLI](https://cli.github.com) (2.49 or newer) is installed,
-   `gh attestation verify` confirms the archive was built by this repository's
-   release workflow. A failed check stops the install, and no setting
-   overrides it. Without `gh`, or for releases up to 0.5.0 (which have no
-   bundle), the scripts warn that provenance was not checked and rely on the
+2. For every release after 0.5.0, `gh attestation verify` confirms the archive
+   was built by this repository's release workflow, using the
+   [GitHub CLI](https://cli.github.com) (2.49 or newer). A failed check stops
+   the install. So does a missing `gh` or a missing `provenance.sigstore.jsonl`:
+   whoever could replace the archive could also delete the bundle. Releases up
+   to 0.5.0 predate the bundle, so for them the scripts warn and rely on the
    checksum alone.
 
-`BLOATRAIL_NO_VERIFY=1` lets the install go ahead when the checksum file cannot
-be downloaded. It never overrides a checksum mismatch or a failed signature.
+`BLOATRAIL_NO_VERIFY=1` lets the install go ahead when the checksum file or the
+provenance cannot be checked (no `gh`, no bundle). It never overrides a checksum
+mismatch or a failed signature.
 
 To verify an archive by hand, download it with `provenance.sigstore.jsonl` and
 run:
