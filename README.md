@@ -62,6 +62,44 @@ Windows, macOS and Linux, on both x86 and ARM. Every archive has a SHA-256 in
 `SHA256SUMS`, and the install scripts check it before writing anything; if the
 checksum cannot be fetched they stop rather than install unverified.
 
+### Verifying a release
+
+`SHA256SUMS` is published in the same release as the archives, so on its own it
+catches a corrupted download but not someone who replaced both. Each release
+therefore also carries signed build provenance: the release workflow attests
+every archive and `SHA256SUMS` with
+[GitHub artifact attestations](https://docs.github.com/actions/security-for-github-actions/using-artifact-attestations),
+signed through Sigstore with a certificate that names this repository and
+`.github/workflows/release.yml`. The signed bundle is attached to the release as
+`provenance.sigstore.jsonl`.
+
+What the install scripts check, in order, before extracting anything:
+
+1. The archive's SHA-256 matches its line in `SHA256SUMS`.
+2. If the [GitHub CLI](https://cli.github.com) (2.49 or newer) is installed,
+   `gh attestation verify` confirms the archive was built by this repository's
+   release workflow. A failed check stops the install, and no setting
+   overrides it. Without `gh`, or for releases up to 0.5.0 (which have no
+   bundle), the scripts warn that provenance was not checked and rely on the
+   checksum alone.
+
+`BLOATRAIL_NO_VERIFY=1` lets the install go ahead when the checksum file cannot
+be downloaded. It never overrides a checksum mismatch or a failed signature.
+
+To verify an archive by hand, download it with `provenance.sigstore.jsonl` and
+run:
+
+```sh
+gh attestation verify bloatrail-v0.5.1-x86_64-unknown-linux-musl.tar.gz \
+  --repo Juuzoe/bloatrail \
+  --bundle provenance.sigstore.jsonl \
+  --signer-workflow Juuzoe/bloatrail/.github/workflows/release.yml
+```
+
+Leave out `--bundle` to fetch the attestation from GitHub instead (this needs
+`gh auth login`). The same command works on `SHA256SUMS`, after which
+`shasum -a 256 -c SHA256SUMS --ignore-missing` covers the rest of the archives.
+
 Then point it at a directory:
 
 ```sh

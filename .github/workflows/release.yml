@@ -44,6 +44,10 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      # Signing the provenance: id-token proves to Sigstore which workflow is
+      # asking, attestations stores the result against the repository.
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@v5
 
@@ -60,6 +64,21 @@ jobs:
           cat *.sha256 | sort -k2 > SHA256SUMS
           rm -f *.sha256
           ls -la
+
+      # SHA256SUMS sits in the same release as the archives, so anyone able to
+      # replace one can replace the other. The provenance is signed with a
+      # certificate tied to this workflow in this repository, which a
+      # substituted archive cannot carry.
+      - name: Attest build provenance
+        id: attest
+        uses: actions/attest-build-provenance@v3
+        with:
+          subject-path: artifacts/*
+
+      # The same signed bundle is also attached to the release, so the install
+      # scripts can verify against it without a GitHub login.
+      - name: Attach provenance bundle
+        run: cp "${{ steps.attest.outputs.bundle-path }}" artifacts/provenance.sigstore.jsonl
 
       - uses: softprops/action-gh-release@v2
         with:

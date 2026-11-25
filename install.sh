@@ -4,7 +4,8 @@
 #   curl -fsSL https://raw.githubusercontent.com/Juuzoe/bloatrail/main/install.sh | sh
 #
 # Downloads the release archive for this machine, checks it against the
-# published checksum and copies the binaries into place.
+# published checksum and, when the GitHub CLI is installed, against the signed
+# build provenance, then copies the binaries into place.
 #
 #   BLOATRAIL_VERSION       install a specific tag instead of the latest
 #   BLOATRAIL_INSTALL_DIR   install somewhere other than the default
@@ -155,6 +156,42 @@ The download does not match what the release publishes. Nothing was installed."
     info "Checksum verified"
 }
 
+# The checksum file comes from the same release as the archive, so it catches
+# corruption but not a deliberate swap of both. The provenance bundle is signed
+# by the release workflow itself, and the GitHub CLI checks that signature.
+verify_provenance() {
+    archive_path="$1"
+    archive_name="$2"
+    bundle="$3"
+
+    if ! command -v gh >/dev/null 2>&1 ||
+        ! gh attestation verify --help >/dev/null 2>&1; then
+        warn "build provenance not checked: the GitHub CLI (gh 2.49 or newer) is not installed.
+  Relying on the checksum alone. To check that the archive was built by this
+  repository's release workflow, install gh and re-run, or see
+  https://github.com/$REPO#verifying-a-release"
+        return
+    fi
+
+    # Releases up to 0.5.0 publish no bundle, so its absence is reported
+    # rather than fatal. A bundle that is present but fails is always fatal.
+    if [ ! -s "$bundle" ]; then
+        warn "build provenance not checked: $version publishes no provenance bundle
+  (releases up to 0.5.0 have none). Relying on the checksum alone."
+        return
+    fi
+
+    if ! gh attestation verify "$archive_path" \
+        --repo "$REPO" \
+        --bundle "$bundle" \
+        --signer-workflow "$REPO/.github/workflows/release.yml" >/dev/null; then
+        die "build provenance verification failed for $archive_name
+gh could not confirm that the archive was built by the $REPO release
+workflow; its output above says why. Nothing was installed."
+    fi
+    info "Build provenance verified"
+}
+
 unverified() {
     if [ "${BLOATRAIL_NO_VERIFY:-0}" = "1" ]; then
         warn "installing without verifying the download: $1"
@@ -205,6 +242,12 @@ Check https://github.com/$REPO/releases for the available builds."
     curl -fsSL "https://github.com/$REPO/releases/download/$version/SHA256SUMS" \
         -o "$tmp/SHA256SUMS" 2>/dev/null || true
     verify "$tmp/$archive" "$archive" "$tmp/SHA256SUMS"
+
+    if command -v gh >/dev/null 2>&1; then
+        curl -fsSL "https://github.com/$REPO/releases/download/$version/provenance.sigstore.jsonl" \
+            -o "$tmp/provenance.sigstore.jsonl" 2>/dev/null || true
+    fi
+    verify_provenance "$tmp/$archive" "$archive" "$tmp/provenance.sigstore.jsonl"
 
     tar xzf "$tmp/$archive" -C "$tmp"
     payload="$tmp/$BIN-$version-$target"

@@ -6,8 +6,10 @@
     irm https://raw.githubusercontent.com/Juuzoe/bloatrail/main/install.ps1 | iex
 
     Downloads the release archive for this machine, checks it against the
-    published checksum and copies the binaries into place. Nothing is installed
-    system-wide and no registry keys are written beyond the user's PATH.
+    published checksum and, when the GitHub CLI is installed, against the
+    signed build provenance, then copies the binaries into place. Nothing is
+    installed system-wide and no registry keys are written beyond the user's
+    PATH.
 
     Piping to iex leaves no way to pass parameters, so the options are
     environment variables:
@@ -142,6 +144,61 @@ function Install-Bloatrail {
                 throw "Cannot verify the download: $reason`nSet `$env:BLOATRAIL_NO_VERIFY = '1' to install anyway, or download the archive and check it by hand: https://github.com/$repo/releases"
             }
             Write-Warning "Installing without verifying the download: $reason"
+        }
+
+        # The checksum file comes from the same release as the archive, so it
+        # catches corruption but not a deliberate swap of both. The provenance
+        # bundle is signed by the release workflow itself, and the GitHub CLI
+        # checks that signature. Native commands run with ErrorActionPreference
+        # relaxed so that Windows PowerShell does not turn their stderr into a
+        # terminating error; the exit code decides.
+        $gh = Get-Command gh -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        $ghReady = $false
+        if ($gh) {
+            $saved = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
+            try {
+                & $gh.Source attestation verify --help *> $null
+                $ghReady = ($LASTEXITCODE -eq 0)
+            } catch {
+                $ghReady = $false
+            } finally {
+                $ErrorActionPreference = $saved
+            }
+        }
+
+        if (-not $ghReady) {
+            Write-Warning ("Build provenance not checked: the GitHub CLI (gh 2.49 or newer) is not installed.`n" +
+                "Relying on the checksum alone. To check that the archive was built by this repository's release workflow, install gh and re-run, or see https://github.com/$repo#verifying-a-release")
+        } else {
+            $bundle = Join-Path $temp 'provenance.sigstore.jsonl'
+            $haveBundle = $true
+            try {
+                Invoke-WebRequest -Uri "https://github.com/$repo/releases/download/$Version/provenance.sigstore.jsonl" -OutFile $bundle -UseBasicParsing
+            } catch {
+                $haveBundle = $false
+            }
+
+            # Releases up to 0.5.0 publish no bundle, so its absence is reported
+            # rather than fatal. A bundle that is present but fails is always fatal.
+            if (-not $haveBundle) {
+                Write-Warning "Build provenance not checked: $Version publishes no provenance bundle (releases up to 0.5.0 have none). Relying on the checksum alone."
+            } else {
+                $saved = $ErrorActionPreference
+                $ErrorActionPreference = 'Continue'
+                try {
+                    & $gh.Source attestation verify $zip --repo $repo --bundle $bundle --signer-workflow "$repo/.github/workflows/release.yml" | Out-Null
+                    $verified = ($LASTEXITCODE -eq 0)
+                } catch {
+                    $verified = $false
+                } finally {
+                    $ErrorActionPreference = $saved
+                }
+                if (-not $verified) {
+                    throw "Build provenance verification failed for $archive`ngh could not confirm that the archive was built by the $repo release workflow; its output above says why. Nothing was installed."
+                }
+                Write-Info 'Build provenance verified'
+            }
         }
 
         Expand-Archive -Path $zip -DestinationPath $temp -Force
