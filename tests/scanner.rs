@@ -309,6 +309,55 @@ fn thread_count_does_not_change_the_result() {
     assert_eq!(single.tree.len(), many.tree.len());
 }
 
+/// A file with several hard-linked names is one file's worth of disk, both in
+/// the scan totals and in what `duplicates` says deleting copies would free.
+#[cfg(any(unix, windows))]
+#[test]
+fn hard_linked_names_count_once_in_sizes_and_reclaimable_space() {
+    use std::sync::Arc;
+
+    use bloatrail::duplicates::{self, DuplicateOptions};
+    use bloatrail::scanner::progress::Counters;
+
+    const SIZE: u64 = 8192;
+
+    let fixture = Fixture::new();
+    let original = fixture.file("store/original.bin", SIZE as usize);
+    fixture.dir("app-a");
+    fixture.dir("app-b");
+    if let Err(error) = std::fs::hard_link(&original, fixture.join("app-a/linked.bin")) {
+        // Some sandboxes and network mounts refuse hard links; that proves
+        // nothing either way. A missing source would be a test bug, though.
+        assert!(original.exists(), "hard_link failed for a missing source: {error}");
+        eprintln!("skipped: this filesystem refuses hard links ({error})");
+        return;
+    }
+    std::fs::hard_link(&original, fixture.join("app-b/linked.bin")).unwrap();
+    // A real copy: separate storage with the same bytes.
+    std::fs::copy(&original, fixture.join("copy.bin")).unwrap();
+
+    let scan = fixture.scan();
+    assert_eq!(
+        scan.totals.bytes,
+        2 * SIZE,
+        "three names for one file plus one real copy is two files' worth of disk"
+    );
+    assert_eq!(scan.totals.files, 2, "extra hard-linked names are not files");
+
+    let options = DuplicateOptions {
+        min_size: 1024,
+        ..DuplicateOptions::new(fixture.path())
+    };
+    let report = duplicates::find(&options, Arc::new(Counters::default())).unwrap();
+    assert_eq!(report.groups.len(), 1);
+    assert_eq!(report.groups[0].copies.len(), 2, "the linked names are one copy");
+    assert_eq!(report.hardlinks, 2, "both extra names must be folded");
+    assert_eq!(
+        report.reclaimable, SIZE,
+        "only the real copy frees space; deleting a hard-linked name frees nothing"
+    );
+}
+
 #[cfg(unix)]
 mod unix_only {
     use super::*;

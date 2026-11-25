@@ -128,6 +128,37 @@ pub fn volume_id(path: &Path, _meta: &Metadata) -> Option<u64> {
 #[must_use]
 pub fn file_identity(path: &Path) -> Option<super::FileIdentity> {
     let file = std::fs::File::open(path).ok()?;
+    identity_of(&file)
+}
+
+/// The `(volume serial, file index)` of a file with more than one name, for
+/// the scanner's count-once check.
+///
+/// `None` for a file with a single name, and for one whose identity cannot be
+/// read or trusted — the scanner then counts it as usual. The handle is opened
+/// without data access and with every sharing mode, so files that another
+/// process holds open, or that deny reading, are still identified.
+#[must_use]
+pub(crate) fn hardlink_identity(path: &Path) -> Option<(u64, u64)> {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    // FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE
+    const SHARE_ALL: u32 = 0x1 | 0x2 | 0x4;
+
+    let file = std::fs::OpenOptions::new()
+        .access_mode(0)
+        .share_mode(SHARE_ALL)
+        .open(path)
+        .ok()?;
+    let identity = identity_of(&file)?;
+    if identity.links > 1 {
+        identity.id
+    } else {
+        None
+    }
+}
+
+fn identity_of(file: &std::fs::File) -> Option<super::FileIdentity> {
     // SAFETY: zero is a valid bit pattern for a struct of plain integers.
     let mut info: ByHandleFileInformation = unsafe { std::mem::zeroed() };
 

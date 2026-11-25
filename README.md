@@ -881,9 +881,11 @@ none have been measured on a machine you could compare against.
 
 ### Known limits
 
-- Hard-link deduplication is Unix-only. Windows exposes a file's link count only
-  through an open handle, and one `CreateFile` per file is not a trade worth
-  making. On Windows, hard-linked files count once per name.
+- Hard-linked files count once, by device and inode on Unix and by volume
+  serial and file index on Windows. Windows exposes a file's link count only
+  through an open handle, so scans there open one attribute-only handle per
+  file; that is what keeps pnpm stores and Cargo targets from being counted
+  once per name.
 - `--same-filesystem` uses the device id on Unix. On Windows it compares the
   volume prefix and refuses to traverse reparse points, which gives the same
   practical guarantee without a syscall per directory.
@@ -973,7 +975,8 @@ configuration merging. The safety rules get the heaviest coverage, including a
 test proving a dry run leaves every file in place and one proving a stale plan
 cannot delete a directory that stopped looking like build output.
 
-Unix-only behaviour (hard links, symlink loops, permission-denied recovery) is
+Hard-link counting is covered on Unix and Windows by tests that create real
+links. Unix-only behaviour (symlink loops, permission-denied recovery) is
 covered by `#[cfg(unix)]` tests that create real links and real unreadable
 directories.
 
