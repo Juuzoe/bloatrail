@@ -152,7 +152,10 @@ struct FileRecord {
     raw: OsString,
     /// Display name, possibly lossy.
     name: Box<str>,
+    /// Apparent length in bytes.
     size: u64,
+    /// Bytes occupied on disk; below `size` for sparse and compressed files.
+    allocated: u64,
     modified: Option<u64>,
     #[cfg(any(unix, windows))]
     identity: Option<(u64, u64)>,
@@ -353,6 +356,7 @@ impl<'a> Walk<'a> {
                     raw: raw_name.to_os_string(),
                     name: name.into(),
                     size: meta.len(),
+                    allocated: platform::allocated_size(&meta, || parent.join(raw_name)),
                     modified: modified_secs(&meta),
                     #[cfg(any(unix, windows))]
                     identity: None,
@@ -379,6 +383,7 @@ impl<'a> Walk<'a> {
             raw: raw_name.to_os_string(),
             name: name.into(),
             size: meta.len(),
+            allocated: platform::allocated_size(&meta, || parent.join(raw_name)),
             modified: modified_secs(&meta),
             #[cfg(unix)]
             identity: hardlink_identity(&meta),
@@ -413,6 +418,7 @@ impl<'a> Walk<'a> {
                         raw: raw_name.to_os_string(),
                         name: name.into(),
                         size: target.len(),
+                        allocated: platform::allocated_size(&target, || path.clone()),
                         modified: modified_secs(&target),
                         #[cfg(any(unix, windows))]
                         identity: None,
@@ -622,7 +628,7 @@ impl<'a> Walk<'a> {
                 continue;
             }
             let stale = self.is_stale(file.modified);
-            own.add_file(file.size, stale);
+            own.add_file(file.size, file.allocated, stale);
             self.counters.file(file.size);
 
             let category = file_category.unwrap_or_else(|| categorize_file(&file.name));

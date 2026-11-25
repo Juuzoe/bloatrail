@@ -443,6 +443,7 @@ mod tests {
                 files: 1,
                 dirs: 1,
                 stale_bytes: 0,
+                ..Totals::default()
             },
             detection: None,
             truncated: false,
@@ -552,6 +553,7 @@ mod tests {
                 files: 10,
                 dirs: 2,
                 stale_bytes: 0,
+                ..Totals::default()
             },
             detection: Some(Detection::new(
                 Category::GitData,
@@ -595,6 +597,7 @@ mod tests {
                     files: 3,
                     dirs: 4,
                     stale_bytes: 0,
+                    ..Totals::default()
                 },
                 detection: None,
                 truncated: false,
@@ -610,6 +613,7 @@ mod tests {
                     files: 0,
                     dirs: 3,
                     stale_bytes: 0,
+                    ..Totals::default()
                 },
                 detection: None,
                 truncated: false,
@@ -625,6 +629,7 @@ mod tests {
                     files: 0,
                     dirs: 2,
                     stale_bytes: 0,
+                    ..Totals::default()
                 },
                 detection: None,
                 truncated: false,
@@ -649,6 +654,7 @@ mod tests {
                     files: 0,
                     dirs: 1,
                     stale_bytes: 0,
+                    ..Totals::default()
                 },
                 detection: None,
                 truncated: false,

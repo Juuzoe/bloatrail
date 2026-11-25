@@ -458,6 +458,117 @@ mod unix_only {
     }
 }
 
+/// Mark an open file sparse, so extending it allocates nothing.
+///
+/// Unix filesystems make a file sparse just by extending it; Windows needs
+/// `FSCTL_SET_SPARSE` first, or NTFS allocates every extended byte.
+#[cfg(windows)]
+fn mark_sparse(file: &std::fs::File) -> bool {
+    use std::ffi::c_void;
+    use std::os::windows::io::{AsRawHandle, RawHandle};
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn DeviceIoControl(
+            device: RawHandle,
+            control_code: u32,
+            in_buffer: *const c_void,
+            in_size: u32,
+            out_buffer: *mut c_void,
+            out_size: u32,
+            bytes_returned: *mut u32,
+            overlapped: *mut c_void,
+        ) -> i32;
+    }
+    const FSCTL_SET_SPARSE: u32 = 0x0009_00C4;
+
+    let mut returned: u32 = 0;
+    // SAFETY: the handle is open for the call, no buffers are passed, and
+    // `returned` is a live local.
+    let ok = unsafe {
+        DeviceIoControl(
+            file.as_raw_handle(),
+            FSCTL_SET_SPARSE,
+            std::ptr::null(),
+            0,
+            std::ptr::null_mut(),
+            0,
+            &mut returned,
+            std::ptr::null_mut(),
+        )
+    };
+    ok != 0
+}
+
+#[cfg(not(windows))]
+fn mark_sparse(_file: &std::fs::File) -> bool {
+    true
+}
+
+/// A sparse file is recorded at what it occupies on disk as well as its
+/// length, and the reports stop presenting its length as space a clean-up
+/// frees.
+#[test]
+fn sparse_files_record_their_allocated_size_and_are_flagged() {
+    use bloatrail::cleanup::planner::CleanupPlan;
+    use bloatrail::output::{terminal, ColorMode, Theme};
+    use bloatrail::platform::KnownPaths;
+
+    const APPARENT: u64 = 64 * 1024 * 1024;
+
+    let fixture = Fixture::new();
+    fixture.rust_project("api", 1);
+    let path = fixture.join("api/target/debug/disk.img");
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .expect("create sparse file");
+    if !mark_sparse(&file) {
+        eprintln!("skipped: this filesystem does not support sparse files");
+        return;
+    }
+    file.set_len(APPARENT).expect("extend sparse file");
+    drop(file);
+
+    let scan = fixture.scan();
+    let target = node_named(&scan, "api/target").expect("target");
+
+    // The sparse file plus the one-byte `app` beside it.
+    assert_eq!(target.total.bytes, APPARENT + 1, "apparent size is unchanged");
+    if cfg!(unix) && target.total.allocated >= APPARENT {
+        eprintln!("skipped: this filesystem allocated the whole file");
+        return;
+    }
+    assert!(
+        target.total.allocated < APPARENT / 2,
+        "a 64 MiB hole must not be counted as occupying 64 MiB on disk: {} bytes",
+        target.total.allocated
+    );
+    assert_eq!(target.total.sparse_files, 1);
+    assert_eq!(scan.totals.sparse_files, 1);
+
+    let theme = Theme::new(ColorMode::Never, true);
+    let known = KnownPaths::empty();
+    let report = terminal::scan_report(&scan, &theme, &known, None);
+    assert!(
+        report.contains("on disk)"),
+        "the headline shows allocated size next to apparent size:\n{report}"
+    );
+    assert!(
+        report.contains("1 sparse or compressed file takes up less space on disk"),
+        "{report}"
+    );
+
+    let plan = CleanupPlan::from_scan(&scan);
+    assert_eq!(plan.sparse_files, 1, "the sparse file is inside a target");
+    let cleanup = terminal::cleanup_report(&plan, &theme, &known);
+    assert!(
+        cleanup.contains("includes 1 sparse or compressed file: deleting it frees less"),
+        "the recoverable headline is flagged:\n{cleanup}"
+    );
+}
+
 /// A directory whose name is not valid UTF-8 must still be walked.
 ///
 /// Rebuilding the child path from `to_string_lossy` produced a path containing

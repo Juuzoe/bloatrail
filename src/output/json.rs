@@ -948,6 +948,7 @@ mod tests {
                     files: 12,
                     dirs: 2,
                     stale_bytes: 0,
+                    ..Totals::default()
                 },
                 detection: None,
                 truncated: false,
@@ -963,6 +964,7 @@ mod tests {
                     files: 12,
                     dirs: 1,
                     stale_bytes: 0,
+                    ..Totals::default()
                 },
                 detection: Some(
                     Detection::new(

@@ -889,11 +889,20 @@ none have been measured on a machine you could compare against.
 - `--same-filesystem` uses the device id on Unix. On Windows it compares the
   volume prefix and refuses to traverse reparse points, which gives the same
   practical guarantee without a syscall per directory.
-- Sizes are apparent sizes, not on-disk allocation. Sparse files and compressed
-  filesystems report more than they physically occupy. Sizes come from
-  metadata without reading the files, which is why scan speed is reported in
-  files a second: a bytes-a-second figure would measure how large the files
-  are, not how fast anything ran.
+- Sizes and the recoverable figure are apparent sizes. The scan also records
+  each file's on-disk allocation, and the `scan` headline shows it next to the
+  apparent total (`120 GB (84 GB on disk)`) when the two differ. Sparse files,
+  compressed files and cloud placeholders take up less than their length, so
+  the report counts them, and `clean` flags its recoverable figure when they
+  are among the targets: deleting a sparse Docker or WSL `.vhdx` frees what it
+  occupies, not what its length says. On Unix the allocation is `st_blocks`.
+  On Windows it comes from `GetCompressedFileSizeW`, queried only for files
+  marked sparse or compressed, so cluster slack is not included and every
+  other file costs no extra call. Space saved by `compact.exe`
+  (WOF compression) is not detected. Sizes come from metadata without reading
+  the files, which is why scan speed is reported in files a second: a
+  bytes-a-second figure would measure how large the files are, not how fast
+  anything ran.
 - Traversal stops at 400 levels of nesting. The walk is recursive, so unbounded
   depth means an unbounded stack, and a stack overflow aborts the process
   instead of raising an error. Anything deeper is reported as skipped. No real
