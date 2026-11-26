@@ -47,14 +47,10 @@ pub fn scan_report(
     // Usage bar. Without a capacity figure there is nothing meaningful to draw
     // a proportion against, so the bar is simply omitted.
     let bar_width = theme.width.saturating_sub(20).clamp(20, 60);
+    let headline = size_with_allocation(&scan.totals);
     if let Some(disk) = disk {
         let fraction = ByteSize(scan.totals.bytes).fraction_of(ByteSize(disk.total));
-        let _ = writeln!(
-            out,
-            "{}  {}",
-            theme.bar(fraction, bar_width),
-            ByteSize(scan.totals.bytes)
-        );
+        let _ = writeln!(out, "{}  {headline}", theme.bar(fraction, bar_width));
         let _ = writeln!(
             out,
             "{}",
@@ -66,7 +62,7 @@ pub fn scan_report(
             ))
         );
     } else {
-        let _ = writeln!(out, "{}", ByteSize(scan.totals.bytes));
+        let _ = writeln!(out, "{headline}");
     }
     let _ = writeln!(out);
 
@@ -109,6 +105,27 @@ pub fn scan_report(
             )
         ))
     );
+    if scan.totals.sparse_files > 0 {
+        let _ = writeln!(
+            out,
+            "{}",
+            theme.review(&format!(
+                "{} sparse or compressed {} less space on disk than {} size; \
+                 recoverable figures count the full size.",
+                format_count(scan.totals.sparse_files),
+                if scan.totals.sparse_files == 1 {
+                    "file takes up"
+                } else {
+                    "files take up"
+                },
+                if scan.totals.sparse_files == 1 {
+                    "its"
+                } else {
+                    "their"
+                }
+            ))
+        );
+    }
     out.push_str(&skipped_note(scan, theme));
     if scan.cancelled {
         let _ = writeln!(
@@ -118,6 +135,23 @@ pub fn scan_report(
         );
     }
     out
+}
+
+/// A total's apparent size, followed by what it occupies on disk when the two
+/// differ.
+///
+/// Apparent size is what a file's length says; on-disk size is what deleting
+/// it frees. Sparse disks and compressed folders make the first larger, and
+/// partly filled blocks make the second a little larger on Unix.
+fn size_with_allocation(totals: &crate::scanner::tree::Totals) -> String {
+    if totals.files == 0 || totals.allocated == totals.bytes {
+        return ByteSize(totals.bytes).to_string();
+    }
+    format!(
+        "{} ({} on disk)",
+        ByteSize(totals.bytes),
+        ByteSize(totals.allocated)
+    )
 }
 
 /// The "reclaimability" table: size next to what is actually recoverable.
@@ -278,6 +312,18 @@ pub fn cleanup_report(plan: &CleanupPlan, theme: &Theme, known: &KnownPaths) -> 
         "Potentially recoverable: {}",
         theme.heading(&plan.recoverable().to_string())
     );
+    if plan.sparse_files > 0 {
+        let _ = writeln!(
+            out,
+            "{}",
+            theme.review(&format!(
+                "  includes {} sparse or compressed {}: deleting {} frees less than this",
+                format_count(plan.sparse_files),
+                plural(plan.sparse_files, "file"),
+                if plan.sparse_files == 1 { "it" } else { "them" }
+            ))
+        );
+    }
     let _ = writeln!(
         out,
         "Safe automatic cleanup:  {}",

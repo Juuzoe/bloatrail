@@ -309,6 +309,65 @@ fn thread_count_does_not_change_the_result() {
     assert_eq!(single.tree.len(), many.tree.len());
 }
 
+/// A file with several hard-linked names is one file's worth of disk, both in
+/// the scan totals and in what `duplicates` says deleting copies would free.
+#[cfg(any(unix, windows))]
+#[test]
+fn hard_linked_names_count_once_in_sizes_and_reclaimable_space() {
+    use std::sync::Arc;
+
+    use bloatrail::duplicates::{self, DuplicateOptions};
+    use bloatrail::scanner::progress::Counters;
+
+    const SIZE: u64 = 8192;
+
+    let fixture = Fixture::new();
+    let original = fixture.file("store/original.bin", SIZE as usize);
+    fixture.dir("app-a");
+    fixture.dir("app-b");
+    if let Err(error) = std::fs::hard_link(&original, fixture.join("app-a/linked.bin")) {
+        // Some sandboxes and network mounts refuse hard links; that proves
+        // nothing either way. A missing source would be a test bug, though.
+        assert!(
+            original.exists(),
+            "hard_link failed for a missing source: {error}"
+        );
+        eprintln!("skipped: this filesystem refuses hard links ({error})");
+        return;
+    }
+    std::fs::hard_link(&original, fixture.join("app-b/linked.bin")).unwrap();
+    // A real copy: separate storage with the same bytes.
+    std::fs::copy(&original, fixture.join("copy.bin")).unwrap();
+
+    let scan = fixture.scan();
+    assert_eq!(
+        scan.totals.bytes,
+        2 * SIZE,
+        "three names for one file plus one real copy is two files' worth of disk"
+    );
+    assert_eq!(
+        scan.totals.files, 2,
+        "extra hard-linked names are not files"
+    );
+
+    let options = DuplicateOptions {
+        min_size: 1024,
+        ..DuplicateOptions::new(fixture.path())
+    };
+    let report = duplicates::find(&options, Arc::new(Counters::default())).unwrap();
+    assert_eq!(report.groups.len(), 1);
+    assert_eq!(
+        report.groups[0].copies.len(),
+        2,
+        "the linked names are one copy"
+    );
+    assert_eq!(report.hardlinks, 2, "both extra names must be folded");
+    assert_eq!(
+        report.reclaimable, SIZE,
+        "only the real copy frees space; deleting a hard-linked name frees nothing"
+    );
+}
+
 #[cfg(unix)]
 mod unix_only {
     use super::*;
@@ -407,6 +466,121 @@ mod unix_only {
             .iter()
             .any(|s| s.reason == bloatrail::scanner::SkipReason::PermissionDenied));
     }
+}
+
+/// Mark an open file sparse, so extending it allocates nothing.
+///
+/// Unix filesystems make a file sparse just by extending it; Windows needs
+/// `FSCTL_SET_SPARSE` first, or NTFS allocates every extended byte.
+#[cfg(windows)]
+fn mark_sparse(file: &std::fs::File) -> bool {
+    use std::ffi::c_void;
+    use std::os::windows::io::{AsRawHandle, RawHandle};
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn DeviceIoControl(
+            device: RawHandle,
+            control_code: u32,
+            in_buffer: *const c_void,
+            in_size: u32,
+            out_buffer: *mut c_void,
+            out_size: u32,
+            bytes_returned: *mut u32,
+            overlapped: *mut c_void,
+        ) -> i32;
+    }
+    const FSCTL_SET_SPARSE: u32 = 0x0009_00C4;
+
+    let mut returned: u32 = 0;
+    // SAFETY: the handle is open for the call, no buffers are passed, and
+    // `returned` is a live local.
+    let ok = unsafe {
+        DeviceIoControl(
+            file.as_raw_handle(),
+            FSCTL_SET_SPARSE,
+            std::ptr::null(),
+            0,
+            std::ptr::null_mut(),
+            0,
+            &mut returned,
+            std::ptr::null_mut(),
+        )
+    };
+    ok != 0
+}
+
+#[cfg(not(windows))]
+fn mark_sparse(_file: &std::fs::File) -> bool {
+    true
+}
+
+/// A sparse file is recorded at what it occupies on disk as well as its
+/// length, and the reports stop presenting its length as space a clean-up
+/// frees.
+#[test]
+fn sparse_files_record_their_allocated_size_and_are_flagged() {
+    use bloatrail::cleanup::planner::CleanupPlan;
+    use bloatrail::output::{terminal, ColorMode, Theme};
+    use bloatrail::platform::KnownPaths;
+
+    const APPARENT: u64 = 64 * 1024 * 1024;
+
+    let fixture = Fixture::new();
+    fixture.rust_project("api", 1);
+    let path = fixture.join("api/target/debug/disk.img");
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .expect("create sparse file");
+    if !mark_sparse(&file) {
+        eprintln!("skipped: this filesystem does not support sparse files");
+        return;
+    }
+    file.set_len(APPARENT).expect("extend sparse file");
+    drop(file);
+
+    let scan = fixture.scan();
+    let target = node_named(&scan, "api/target").expect("target");
+
+    // The sparse file plus the one-byte `app` beside it.
+    assert_eq!(
+        target.total.bytes,
+        APPARENT + 1,
+        "apparent size is unchanged"
+    );
+    if cfg!(unix) && target.total.allocated >= APPARENT {
+        eprintln!("skipped: this filesystem allocated the whole file");
+        return;
+    }
+    assert!(
+        target.total.allocated < APPARENT / 2,
+        "a 64 MiB hole must not be counted as occupying 64 MiB on disk: {} bytes",
+        target.total.allocated
+    );
+    assert_eq!(target.total.sparse_files, 1);
+    assert_eq!(scan.totals.sparse_files, 1);
+
+    let theme = Theme::new(ColorMode::Never, true);
+    let known = KnownPaths::empty();
+    let report = terminal::scan_report(&scan, &theme, &known, None);
+    assert!(
+        report.contains("on disk)"),
+        "the headline shows allocated size next to apparent size:\n{report}"
+    );
+    assert!(
+        report.contains("1 sparse or compressed file takes up less space on disk"),
+        "{report}"
+    );
+
+    let plan = CleanupPlan::from_scan(&scan);
+    assert_eq!(plan.sparse_files, 1, "the sparse file is inside a target");
+    let cleanup = terminal::cleanup_report(&plan, &theme, &known);
+    assert!(
+        cleanup.contains("includes 1 sparse or compressed file: deleting it frees less"),
+        "the recoverable headline is flagged:\n{cleanup}"
+    );
 }
 
 /// A directory whose name is not valid UTF-8 must still be walked.

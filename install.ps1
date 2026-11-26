@@ -6,15 +6,18 @@
     irm https://raw.githubusercontent.com/Juuzoe/bloatrail/main/install.ps1 | iex
 
     Downloads the release archive for this machine, checks it against the
-    published checksum and copies the binaries into place. Nothing is installed
-    system-wide and no registry keys are written beyond the user's PATH.
+    published checksum and, for releases after 0.5.0, against the signed
+    build provenance using the GitHub CLI, then copies the binaries into place. Nothing is
+    installed system-wide and no registry keys are written beyond the user's
+    PATH.
 
     Piping to iex leaves no way to pass parameters, so the options are
     environment variables:
 
-      $env:BLOATRAIL_VERSION      = 'v0.4.0'   # install a specific tag
+      $env:BLOATRAIL_VERSION      = 'v0.5.0'   # install a specific tag
       $env:BLOATRAIL_INSTALL_DIR  = 'C:\tools' # install somewhere else
-      $env:BLOATRAIL_NO_VERIFY    = '1'        # proceed without a checksum
+      $env:BLOATRAIL_NO_VERIFY    = '1'        # proceed without a checksum or,
+                                               # after 0.5.0, without provenance
 #>
 
 # Everything lives in a function so that `iex` does not leave StrictMode and
@@ -144,6 +147,78 @@ function Install-Bloatrail {
             Write-Warning "Installing without verifying the download: $reason"
         }
 
+        # The checksum file comes from the same release as the archive, so it
+        # catches corruption but not a deliberate swap of both. The provenance
+        # bundle is signed by the release workflow itself, and the GitHub CLI
+        # checks that signature. Native commands run with ErrorActionPreference
+        # relaxed so that Windows PowerShell does not turn their stderr into a
+        # terminating error; the exit code decides.
+        #
+        # Releases up to 0.5.0 were published before provenance was signed, so
+        # for them alone the checksum is all there is. A tag that cannot be read
+        # as MAJOR.MINOR.PATCH is treated as new, so an odd name never relaxes
+        # the check.
+        $plain = ($Version -replace '^v', '') -replace '[-+].*$', ''
+        $hasProvenance = $true
+        if ($plain -match '^\d+\.\d+\.\d+$' -and [version]$plain -le [version]'0.5.0') {
+            $hasProvenance = $false
+        }
+
+        if (-not $hasProvenance) {
+            Write-Warning "Build provenance not checked: $Version predates signed provenance (releases up to 0.5.0 have none). Relying on the checksum alone."
+        } else {
+            # From here a missing check is treated like a missing checksum:
+            # anyone able to replace the archive could also delete the bundle.
+            $provenanceReason = $null
+            $gh = Get-Command gh -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+            $ghReady = $false
+            if ($gh) {
+                $saved = $ErrorActionPreference
+                $ErrorActionPreference = 'Continue'
+                try {
+                    & $gh.Source attestation verify --help *> $null
+                    $ghReady = ($LASTEXITCODE -eq 0)
+                } catch {
+                    $ghReady = $false
+                } finally {
+                    $ErrorActionPreference = $saved
+                }
+            }
+
+            $bundle = Join-Path $temp 'provenance.sigstore.jsonl'
+            if (-not $ghReady) {
+                $provenanceReason = 'checking the signed build provenance needs the GitHub CLI (gh 2.49 or newer), which is not installed. Install it from https://cli.github.com and re-run'
+            } else {
+                try {
+                    Invoke-WebRequest -Uri "https://github.com/$repo/releases/download/$Version/provenance.sigstore.jsonl" -OutFile $bundle -UseBasicParsing
+                } catch {
+                    $provenanceReason = 'the provenance bundle (provenance.sigstore.jsonl) is missing from the release or could not be downloaded'
+                }
+            }
+
+            if ($provenanceReason) {
+                if (-not $NoVerify) {
+                    throw "Cannot verify the download: $provenanceReason`nSet `$env:BLOATRAIL_NO_VERIFY = '1' to install anyway, or check it by hand: https://github.com/$repo#verifying-a-release"
+                }
+                Write-Warning "Installing without verifying build provenance: $provenanceReason"
+            } else {
+                $saved = $ErrorActionPreference
+                $ErrorActionPreference = 'Continue'
+                try {
+                    & $gh.Source attestation verify $zip --repo $repo --bundle $bundle --signer-workflow "$repo/.github/workflows/release.yml" | Out-Null
+                    $verified = ($LASTEXITCODE -eq 0)
+                } catch {
+                    $verified = $false
+                } finally {
+                    $ErrorActionPreference = $saved
+                }
+                if (-not $verified) {
+                    throw "Build provenance verification failed for $archive`ngh could not confirm that the archive was built by the $repo release workflow; its output above says why. Nothing was installed."
+                }
+                Write-Info 'Build provenance verified'
+            }
+        }
+
         Expand-Archive -Path $zip -DestinationPath $temp -Force
         $payload = Join-Path $temp "bloatrail-$Version-$target"
         if (-not (Test-Path $payload)) { throw 'The archive did not contain the expected folder.' }
@@ -177,6 +252,7 @@ function Add-ToUserPath {
     # writing the expanded result back would replace entries like
     # %JAVA_HOME%\bin with whatever they happen to point at today. Read and
     # write through the registry instead, preserving the value's kind.
+    $written = $false
     $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
     try {
         $current = $key.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
@@ -185,10 +261,36 @@ function Add-ToUserPath {
         $entries = @($current -split ';' | Where-Object { $_ })
         if ($entries -notcontains $Directory) {
             $key.SetValue('Path', (($entries + $Directory) -join ';'), $kind)
+            $written = $true
             Write-Host "Added $Directory to your PATH"
         }
     } finally {
         if ($key) { $key.Dispose() }
+    }
+
+    # Tell running programs (Explorer, Terminal, VS Code) that the environment
+    # changed, so new processes they start see the new PATH without a logout.
+    # Best effort: a failure here must not fail the install.
+    if ($written) {
+        try {
+            if (-not ('Bloatrail.NativeMethods' -as [type])) {
+                Add-Type -Namespace Bloatrail -Name NativeMethods -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("user32.dll", SetLastError = true, CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+public static extern System.IntPtr SendMessageTimeout(
+    System.IntPtr hWnd, uint Msg, System.UIntPtr wParam, string lParam,
+    uint fuFlags, uint uTimeout, out System.UIntPtr lpdwResult);
+'@
+            }
+            $HWND_BROADCAST = [IntPtr]0xffff
+            $WM_SETTINGCHANGE = 0x1A
+            $SMTO_ABORTIFHUNG = 0x2
+            $result = [UIntPtr]::Zero
+            [void][Bloatrail.NativeMethods]::SendMessageTimeout(
+                $HWND_BROADCAST, $WM_SETTINGCHANGE, [UIntPtr]::Zero, 'Environment',
+                $SMTO_ABORTIFHUNG, 5000, [ref]$result)
+        } catch {
+            Write-Warning "Could not notify running programs of the PATH change; open a new terminal or sign out and in to pick it up. ($($_.Exception.Message))"
+        }
     }
 
     # Make it usable in this session too, so the next line of advice works.

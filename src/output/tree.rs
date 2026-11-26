@@ -199,6 +199,7 @@ mod tests {
                 files: 1,
                 dirs: 1,
                 stale_bytes: 0,
+                ..Totals::default()
             },
             detection,
             truncated: false,

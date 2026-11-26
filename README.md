@@ -38,6 +38,12 @@ curl -fsSL https://raw.githubusercontent.com/Juuzoe/bloatrail/main/install.sh | 
 irm https://raw.githubusercontent.com/Juuzoe/bloatrail/main/install.ps1 | iex
 ```
 
+**Homebrew (macOS and Linux)**
+
+```sh
+brew install juuzoe/tap/bloatrail
+```
+
 **Scoop (Windows)**
 
 ```powershell
@@ -55,6 +61,46 @@ Or take an archive from the [latest release](https://github.com/Juuzoe/bloatrail
 Windows, macOS and Linux, on both x86 and ARM. Every archive has a SHA-256 in
 `SHA256SUMS`, and the install scripts check it before writing anything; if the
 checksum cannot be fetched they stop rather than install unverified.
+
+### Verifying a release
+
+`SHA256SUMS` is published in the same release as the archives, so on its own it
+catches a corrupted download but not someone who replaced both. Each release
+therefore also carries signed build provenance: the release workflow attests
+every archive and `SHA256SUMS` with
+[GitHub artifact attestations](https://docs.github.com/actions/security-for-github-actions/using-artifact-attestations),
+signed through Sigstore with a certificate that names this repository and
+`.github/workflows/release.yml`. The signed bundle is attached to the release as
+`provenance.sigstore.jsonl`.
+
+What the install scripts check, in order, before extracting anything:
+
+1. The archive's SHA-256 matches its line in `SHA256SUMS`.
+2. For every release after 0.5.0, `gh attestation verify` confirms the archive
+   was built by this repository's release workflow, using the
+   [GitHub CLI](https://cli.github.com) (2.49 or newer). A failed check stops
+   the install. So does a missing `gh` or a missing `provenance.sigstore.jsonl`:
+   whoever could replace the archive could also delete the bundle. Releases up
+   to 0.5.0 predate the bundle, so for them the scripts warn and rely on the
+   checksum alone.
+
+`BLOATRAIL_NO_VERIFY=1` lets the install go ahead when the checksum file or the
+provenance cannot be checked (no `gh`, no bundle). It never overrides a checksum
+mismatch or a failed signature.
+
+To verify an archive by hand, download it with `provenance.sigstore.jsonl` and
+run:
+
+```sh
+gh attestation verify bloatrail-v0.5.1-x86_64-unknown-linux-musl.tar.gz \
+  --repo Juuzoe/bloatrail \
+  --bundle provenance.sigstore.jsonl \
+  --signer-workflow Juuzoe/bloatrail/.github/workflows/release.yml
+```
+
+Leave out `--bundle` to fetch the attestation from GitHub instead (this needs
+`gh auth login`). The same command works on `SHA256SUMS`, after which
+`shasum -a 256 -c SHA256SUMS --ignore-missing` covers the rest of the archives.
 
 Then point it at a directory:
 
@@ -835,17 +881,28 @@ none have been measured on a machine you could compare against.
 
 ### Known limits
 
-- Hard-link deduplication is Unix-only. Windows exposes a file's link count only
-  through an open handle, and one `CreateFile` per file is not a trade worth
-  making. On Windows, hard-linked files count once per name.
+- Hard-linked files count once, by device and inode on Unix and by volume
+  serial and file index on Windows. Windows exposes a file's link count only
+  through an open handle, so scans there open one attribute-only handle per
+  file; that is what keeps pnpm stores and Cargo targets from being counted
+  once per name.
 - `--same-filesystem` uses the device id on Unix. On Windows it compares the
   volume prefix and refuses to traverse reparse points, which gives the same
   practical guarantee without a syscall per directory.
-- Sizes are apparent sizes, not on-disk allocation. Sparse files and compressed
-  filesystems report more than they physically occupy. Sizes come from
-  metadata without reading the files, which is why scan speed is reported in
-  files a second: a bytes-a-second figure would measure how large the files
-  are, not how fast anything ran.
+- Sizes and the recoverable figure are apparent sizes. The scan also records
+  each file's on-disk allocation, and the `scan` headline shows it next to the
+  apparent total (`120 GB (84 GB on disk)`) when the two differ. Sparse files,
+  compressed files and cloud placeholders take up less than their length, so
+  the report counts them, and `clean` flags its recoverable figure when they
+  are among the targets: deleting a sparse Docker or WSL `.vhdx` frees what it
+  occupies, not what its length says. On Unix the allocation is `st_blocks`.
+  On Windows it comes from `GetCompressedFileSizeW`, queried only for files
+  marked sparse or compressed, so cluster slack is not included and every
+  other file costs no extra call. Space saved by `compact.exe`
+  (WOF compression) is not detected. Sizes come from metadata without reading
+  the files, which is why scan speed is reported in files a second: a
+  bytes-a-second figure would measure how large the files are, not how fast
+  anything ran.
 - Traversal stops at 400 levels of nesting. The walk is recursive, so unbounded
   depth means an unbounded stack, and a stack overflow aborts the process
   instead of raising an error. Anything deeper is reported as skipped. No real
@@ -927,7 +984,8 @@ configuration merging. The safety rules get the heaviest coverage, including a
 test proving a dry run leaves every file in place and one proving a stale plan
 cannot delete a directory that stopped looking like build output.
 
-Unix-only behaviour (hard links, symlink loops, permission-denied recovery) is
+Hard-link counting is covered on Unix and Windows by tests that create real
+links. Unix-only behaviour (symlink loops, permission-denied recovery) is
 covered by `#[cfg(unix)]` tests that create real links and real unreadable
 directories.
 

@@ -12,6 +12,12 @@ curl -fsSL https://raw.githubusercontent.com/Juuzoe/bloatrail/main/install.sh | 
 irm https://raw.githubusercontent.com/Juuzoe/bloatrail/main/install.ps1 | iex
 ```
 
+**Homebrew (macOS and Linux)**
+
+```sh
+brew install juuzoe/tap/bloatrail
+```
+
 **From source**
 
 ```sh
@@ -37,12 +43,22 @@ glibc.
 The Windows and macOS archives contain the desktop app alongside the CLI. On
 Linux it needs a matching GTK and X11 at runtime, which no single archive can
 promise across distributions, so build it with
-`cargo install bloatrail --locked --features gui`.
+`cargo install bloatrail --locked --features gui` (Rust 1.95 or newer).
 
 `SHA256SUMS` covers every archive, including the Windows ones:
 
 ```sh
 shasum -a 256 -c SHA256SUMS --ignore-missing
+```
+
+Every archive and `SHA256SUMS` also carry signed build provenance, attached as
+`provenance.sigstore.jsonl`. Check that a file was built by this repository's
+release workflow with the [GitHub CLI](https://cli.github.com):
+
+```sh
+gh attestation verify <file> --repo Juuzoe/bloatrail \
+  --bundle provenance.sigstore.jsonl \
+  --signer-workflow Juuzoe/bloatrail/.github/workflows/release.yml
 ```
 
 Downloads through a browser are quarantined by macOS. Either use the install

@@ -20,6 +20,9 @@ from pathlib import Path
 REPO = "Juuzoe/bloatrail"
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
+# The schema microsoft/winget-pkgs asks submissions to conform to; its pull
+# request template names the current one.
+WINGET_SCHEMA = "1.28.0"
 
 
 def fetch(url: str) -> str:
@@ -263,15 +266,15 @@ def write_winget(version: str, sums: dict[str, str]) -> list[Path]:
     directory.mkdir(parents=True, exist_ok=True)
     written = []
 
-    version_manifest = f"""# yaml-language-server: $schema=https://aka.ms/winget-manifest.version.1.6.0.schema.json
+    version_manifest = f"""# yaml-language-server: $schema=https://aka.ms/winget-manifest.version.{WINGET_SCHEMA}.schema.json
 PackageIdentifier: Juuzoe.Bloatrail
 PackageVersion: {number}
 DefaultLocale: en-US
 ManifestType: version
-ManifestVersion: 1.6.0
+ManifestVersion: {WINGET_SCHEMA}
 """
     installer_manifest = (
-        "# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.6.0.schema.json\n"
+        f"# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.{WINGET_SCHEMA}.schema.json\n"
         "PackageIdentifier: Juuzoe.Bloatrail\n"
         f"PackageVersion: {number}\n"
         "InstallerType: zip\n"
@@ -288,9 +291,9 @@ ManifestVersion: 1.6.0
             installer_manifest += (
                 f"        PortableCommandAlias: {nested['PortableCommandAlias']}\n"
             )
-    installer_manifest += "ManifestType: installer\nManifestVersion: 1.6.0\n"
+    installer_manifest += f"ManifestType: installer\nManifestVersion: {WINGET_SCHEMA}\n"
 
-    locale_manifest = f"""# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
+    locale_manifest = f"""# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.{WINGET_SCHEMA}.schema.json
 PackageIdentifier: Juuzoe.Bloatrail
 PackageVersion: {number}
 PackageLocale: en-US
@@ -316,7 +319,7 @@ Tags:
   - rust
 ReleaseNotesUrl: https://github.com/{REPO}/releases/tag/{version}
 ManifestType: defaultLocale
-ManifestVersion: 1.6.0
+ManifestVersion: {WINGET_SCHEMA}
 """
 
     for name, content in [
@@ -332,7 +335,7 @@ ManifestVersion: 1.6.0
 
 def main() -> None:
     if len(sys.argv) != 2:
-        raise SystemExit(f"usage: {sys.argv[0]} <version-tag>   e.g. v0.3.0")
+        raise SystemExit(f"usage: {sys.argv[0]} <version-tag>   e.g. v0.4.0")
     version = sys.argv[1]
     if not version.startswith("v"):
         raise SystemExit("the version tag must start with 'v'")

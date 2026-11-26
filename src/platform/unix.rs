@@ -61,6 +61,17 @@ pub fn volume_id(_path: &Path, meta: &Metadata) -> Option<u64> {
     Some(meta.dev())
 }
 
+/// Bytes a file occupies on disk: its allocated 512-byte blocks.
+///
+/// Smaller than the apparent length for sparse files and on compressing
+/// filesystems; usually a little larger otherwise, because the last block is
+/// rarely full. `st_blocks` is in 512-byte units on every Unix regardless of
+/// the filesystem's block size.
+#[must_use]
+pub(crate) fn allocated_size(meta: &Metadata, _path: impl FnOnce() -> std::path::PathBuf) -> u64 {
+    meta.blocks().saturating_mul(512)
+}
+
 /// The identity facts one `stat` reveals about a file.
 ///
 /// Two paths with the same `id` are hardlinks of one inode: the same bytes on

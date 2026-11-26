@@ -16,15 +16,21 @@ use crate::analysis::domain::{
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
+pub(crate) use windows::{allocated_size, hardlink_identity};
+#[cfg(windows)]
 pub use windows::{disk_usage, file_identity, is_reparse_point, volume_id};
 
 #[cfg(unix)]
 mod unix;
 #[cfg(unix)]
+pub(crate) use unix::allocated_size;
+#[cfg(unix)]
 pub use unix::{disk_usage, file_identity, is_reparse_point, volume_id};
 
 #[cfg(not(any(windows, unix)))]
 mod fallback;
+#[cfg(not(any(windows, unix)))]
+pub(crate) use fallback::allocated_size;
 #[cfg(not(any(windows, unix)))]
 pub use fallback::{disk_usage, file_identity, is_reparse_point, volume_id};
 
