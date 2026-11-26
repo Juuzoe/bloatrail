@@ -147,7 +147,11 @@ fn size_with_allocation(totals: &crate::scanner::tree::Totals) -> String {
     if totals.files == 0 || totals.allocated == totals.bytes {
         return ByteSize(totals.bytes).to_string();
     }
-    format!("{} ({} on disk)", ByteSize(totals.bytes), ByteSize(totals.allocated))
+    format!(
+        "{} ({} on disk)",
+        ByteSize(totals.bytes),
+        ByteSize(totals.allocated)
+    )
 }
 
 /// The "reclaimability" table: size next to what is actually recoverable.

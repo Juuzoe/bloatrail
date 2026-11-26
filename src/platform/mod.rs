@@ -16,9 +16,9 @@ use crate::analysis::domain::{
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub use windows::{disk_usage, file_identity, is_reparse_point, volume_id};
-#[cfg(windows)]
 pub(crate) use windows::{allocated_size, hardlink_identity};
+#[cfg(windows)]
+pub use windows::{disk_usage, file_identity, is_reparse_point, volume_id};
 
 #[cfg(unix)]
 mod unix;

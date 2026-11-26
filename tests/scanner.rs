@@ -328,7 +328,10 @@ fn hard_linked_names_count_once_in_sizes_and_reclaimable_space() {
     if let Err(error) = std::fs::hard_link(&original, fixture.join("app-a/linked.bin")) {
         // Some sandboxes and network mounts refuse hard links; that proves
         // nothing either way. A missing source would be a test bug, though.
-        assert!(original.exists(), "hard_link failed for a missing source: {error}");
+        assert!(
+            original.exists(),
+            "hard_link failed for a missing source: {error}"
+        );
         eprintln!("skipped: this filesystem refuses hard links ({error})");
         return;
     }
@@ -342,7 +345,10 @@ fn hard_linked_names_count_once_in_sizes_and_reclaimable_space() {
         2 * SIZE,
         "three names for one file plus one real copy is two files' worth of disk"
     );
-    assert_eq!(scan.totals.files, 2, "extra hard-linked names are not files");
+    assert_eq!(
+        scan.totals.files, 2,
+        "extra hard-linked names are not files"
+    );
 
     let options = DuplicateOptions {
         min_size: 1024,
@@ -350,7 +356,11 @@ fn hard_linked_names_count_once_in_sizes_and_reclaimable_space() {
     };
     let report = duplicates::find(&options, Arc::new(Counters::default())).unwrap();
     assert_eq!(report.groups.len(), 1);
-    assert_eq!(report.groups[0].copies.len(), 2, "the linked names are one copy");
+    assert_eq!(
+        report.groups[0].copies.len(),
+        2,
+        "the linked names are one copy"
+    );
     assert_eq!(report.hardlinks, 2, "both extra names must be folded");
     assert_eq!(
         report.reclaimable, SIZE,
@@ -535,7 +545,11 @@ fn sparse_files_record_their_allocated_size_and_are_flagged() {
     let target = node_named(&scan, "api/target").expect("target");
 
     // The sparse file plus the one-byte `app` beside it.
-    assert_eq!(target.total.bytes, APPARENT + 1, "apparent size is unchanged");
+    assert_eq!(
+        target.total.bytes,
+        APPARENT + 1,
+        "apparent size is unchanged"
+    );
     if cfg!(unix) && target.total.allocated >= APPARENT {
         eprintln!("skipped: this filesystem allocated the whole file");
         return;

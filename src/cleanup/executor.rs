@@ -593,7 +593,10 @@ mod tests {
         std::fs::remove_dir_all(&target).unwrap();
 
         let error = executor.remove(&target, 2048).unwrap_err();
-        assert!(matches!(error, Error::Io { .. }), "unexpected error: {error}");
+        assert!(
+            matches!(error, Error::Io { .. }),
+            "unexpected error: {error}"
+        );
     }
 
     #[test]
