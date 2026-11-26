@@ -221,7 +221,18 @@ impl<'a> Executor<'a> {
         }
 
         if self.options.permanent {
-            let result = if path.is_dir() {
+            // The guard verified this path some time ago. Look again, without
+            // following anything, at the last possible moment: a directory
+            // swapped for a link or junction in between must not lead
+            // `remove_dir_all` into whatever the link points at.
+            let meta = std::fs::symlink_metadata(path).map_err(|error| Error::io(path, error))?;
+            if meta.file_type().is_symlink() || crate::platform::is_reparse_point(&meta) {
+                return Err(Error::refused(
+                    path,
+                    "it became a link or junction after it was verified",
+                ));
+            }
+            let result = if meta.is_dir() {
                 std::fs::remove_dir_all(path)
             } else {
                 std::fs::remove_file(path)
@@ -492,6 +503,97 @@ mod tests {
             target.exists(),
             "a re-verification failure must preserve the target"
         );
+    }
+
+    fn permanent_executor<'a>(
+        root: &'a Path,
+        known: &'a KnownPaths,
+        classifier: &'a Classifier,
+    ) -> Executor<'a> {
+        Executor::new(
+            root,
+            known,
+            classifier,
+            ExecutionOptions {
+                dry_run: false,
+                permanent: true,
+                limit: CleanupSafety::Safe,
+                excludes: ExcludeSet::default(),
+                include_hidden: false,
+            },
+        )
+    }
+
+    /// Replace the directory at `link` with a link to `target`.
+    #[cfg(windows)]
+    fn link_dir(target: &Path, link: &Path) {
+        // A junction needs no privilege, unlike a directory symlink.
+        let status = std::process::Command::new("cmd")
+            .arg("/C")
+            .arg("mklink")
+            .arg("/J")
+            .arg(link)
+            .arg(target)
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success(), "could not create a junction");
+    }
+
+    #[cfg(unix)]
+    fn link_dir(target: &Path, link: &Path) {
+        std::os::unix::fs::symlink(target, link).unwrap();
+    }
+
+    #[cfg(any(windows, unix))]
+    #[test]
+    fn a_link_swapped_in_after_verification_is_not_followed() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let target = cargo_project(root);
+        let group = group_for(target.clone());
+
+        let known = KnownPaths::empty();
+        let classifier = Classifier::with_default_detectors();
+        let executor = permanent_executor(root, &known, &classifier);
+        executor.guard.verify(&group.targets[0]).unwrap();
+
+        // Between verification and removal, the directory is swapped for a
+        // link to somewhere the user cares about.
+        let precious = temp.path().join("precious");
+        std::fs::create_dir_all(&precious).unwrap();
+        std::fs::write(precious.join("keep.txt"), b"keep").unwrap();
+        std::fs::remove_dir_all(&target).unwrap();
+        link_dir(&precious, &target);
+
+        let error = executor.remove(&target, 2048).unwrap_err();
+        assert!(
+            matches!(error, Error::RefusedDeletion { .. }),
+            "unexpected error: {error}"
+        );
+        assert!(
+            precious.join("keep.txt").exists(),
+            "the link's target must be left intact"
+        );
+        assert!(
+            std::fs::symlink_metadata(&target).is_ok(),
+            "the refused link itself is left in place"
+        );
+    }
+
+    #[test]
+    fn a_target_that_vanished_after_verification_is_reported() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let target = cargo_project(root);
+
+        let known = KnownPaths::empty();
+        let classifier = Classifier::with_default_detectors();
+        let executor = permanent_executor(root, &known, &classifier);
+        std::fs::remove_dir_all(&target).unwrap();
+
+        let error = executor.remove(&target, 2048).unwrap_err();
+        assert!(matches!(error, Error::Io { .. }), "unexpected error: {error}");
     }
 
     #[test]
