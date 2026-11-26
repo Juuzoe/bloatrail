@@ -72,6 +72,9 @@ Notable changes to Bloatrail. Versions follow [semantic versioning](https://semv
 - `rustix` moves from 1.1.4 to 1.1.6. 1.1.4 is flagged as unsound
   (RUSTSEC-2026-0486): its xattr functions mark unwritten bytes as initialised
   when given a zero-length buffer.
+- `url`, among the desktop app's dependencies, moves from 2.5.8 to 2.5.9, which
+  fixes RUSTSEC-2026-0592: `Url::origin()` could overflow the stack on nested
+  `blob:` URLs. `form_urlencoded` moves to 1.2.3 with it.
 
 ## 0.4.0
 
