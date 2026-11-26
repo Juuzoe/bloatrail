@@ -4,6 +4,28 @@ Notable changes to Bloatrail. Versions follow [semantic versioning](https://semv
 
 ## 0.5.0
 
+### Sizes and scanning
+
+- Windows counts a hard-linked file once, by volume serial and file index, as
+  Unix already did by device and inode. pnpm stores and Cargo targets are no
+  longer counted once per name, so Windows totals can be lower than 0.4.0
+  reported for the same files.
+- Windows scans are about 2x slower as a result: Windows gives a file's link
+  count only through an open handle, so each file is now opened to read it.
+- Scans also record what each file occupies on disk. The `scan` headline shows
+  it next to the apparent size when the two differ, the report counts the files
+  that take up less space than their length (sparse or compressed files, such as
+  a sparse `.vhdx`), and `clean` flags its recoverable figure when such files
+  are among the targets. Sizes and the recoverable figure are still apparent
+  sizes. On Windows, space saved by `compact.exe` (WOF compression) is not
+  detected.
+
+### Cleanup
+
+- Permanent deletion checks each target again just before removing it, and
+  refuses one that has become a symlink or junction since it was verified, so
+  the deletion does not follow it.
+
 ### The desktop app moves to eframe 0.37
 
 - The two `quick-xml` advisories that `.cargo/audit.toml` acknowledged
@@ -29,6 +51,27 @@ Notable changes to Bloatrail. Versions follow [semantic versioning](https://semv
   formula and runs its test on both before anyone else does.
 - The winget manifests follow the 1.28 schema that winget-pkgs asks for, and
   0.4.0 is submitted there as `Juuzoe.Bloatrail`.
+- When `install.ps1` adds the install directory to your PATH, it now tells
+  running programs that the environment changed, so processes they start can see
+  the new PATH without signing out.
+
+### Build provenance
+
+- The release workflow now signs build provenance for every archive and for
+  `SHA256SUMS`, and attaches the bundle to the release as
+  `provenance.sigstore.jsonl`. The
+  [README](README.md#verifying-a-release) shows how to check it by hand.
+- For releases after 0.5.0, the install scripts verify the archive against it
+  with the GitHub CLI (`gh` 2.49 or newer). A failed check stops the install. A
+  missing `gh` or bundle also stops it unless `BLOATRAIL_NO_VERIFY=1` is set.
+  For 0.5.0 and earlier, the scripts warn that provenance was not checked and
+  rely on the checksum.
+
+### Dependencies
+
+- `rustix` moves from 1.1.4 to 1.1.6. 1.1.4 is flagged as unsound
+  (RUSTSEC-2026-0486): its xattr functions mark unwritten bytes as initialised
+  when given a zero-length buffer.
 
 ## 0.4.0
 
