@@ -1,13 +1,14 @@
 //! Windows-specific filesystem facts.
 //!
-//! Bloatrail deliberately avoids a heavyweight Win32 binding: the four
-//! primitives it needs (free space, link detection, a volume identity and a
-//! file identity) are two FFI calls plus two checks std already exposes.
+//! Bloatrail deliberately avoids a heavyweight Win32 binding: the primitives
+//! it needs (free space, link detection, a volume identity, a file identity
+//! and on-disk allocation) are three FFI calls plus two checks std already
+//! exposes.
 
 use std::fs::Metadata;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::AsRawHandle;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::DiskUsage;
 
@@ -40,6 +41,45 @@ extern "system" {
         file: std::os::windows::io::RawHandle,
         file_information: *mut ByHandleFileInformation,
     ) -> i32;
+
+    fn GetCompressedFileSizeW(file_name: *const u16, file_size_high: *mut u32) -> u32;
+}
+
+/// Bytes a file occupies on disk, as opposed to its apparent length.
+///
+/// Only files flagged sparse or compressed can occupy less than their length,
+/// so every other file returns `meta.len()` without a syscall and `path` is
+/// never built. For the flagged ones — Docker and WSL `.vhdx` disks, files on
+/// NTFS-compressed folders, dehydrated cloud placeholders — this is what
+/// `GetCompressedFileSizeW` reports. Cluster slack is not included. If the
+/// query fails, the apparent length is returned, so an error never makes a
+/// file look smaller than it is.
+#[must_use]
+pub(crate) fn allocated_size(meta: &Metadata, path: impl FnOnce() -> PathBuf) -> u64 {
+    use std::os::windows::fs::MetadataExt;
+
+    const FILE_ATTRIBUTE_SPARSE_FILE: u32 = 0x200;
+    const FILE_ATTRIBUTE_COMPRESSED: u32 = 0x800;
+
+    let apparent = meta.len();
+    if meta.file_attributes() & (FILE_ATTRIBUTE_SPARSE_FILE | FILE_ATTRIBUTE_COMPRESSED) == 0 {
+        return apparent;
+    }
+
+    let mut wide: Vec<u16> = path().as_os_str().encode_wide().collect();
+    wide.push(0);
+    let mut high: u32 = 0;
+
+    // SAFETY: `wide` is a NUL-terminated UTF-16 buffer that outlives the call,
+    // and `high` is a live local.
+    let low = unsafe { GetCompressedFileSizeW(wide.as_ptr(), &mut high) };
+
+    // INVALID_FILE_SIZE is also a legitimate low word, so only the last error
+    // can tell a failure apart from a size whose low 32 bits are all ones.
+    if low == u32::MAX && std::io::Error::last_os_error().raw_os_error() != Some(0) {
+        return apparent;
+    }
+    (u64::from(high) << 32) | u64::from(low)
 }
 
 /// Capacity and free space of the volume containing `path`.
@@ -128,6 +168,37 @@ pub fn volume_id(path: &Path, _meta: &Metadata) -> Option<u64> {
 #[must_use]
 pub fn file_identity(path: &Path) -> Option<super::FileIdentity> {
     let file = std::fs::File::open(path).ok()?;
+    identity_of(&file)
+}
+
+/// The `(volume serial, file index)` of a file with more than one name, for
+/// the scanner's count-once check.
+///
+/// `None` for a file with a single name, and for one whose identity cannot be
+/// read or trusted — the scanner then counts it as usual. The handle is opened
+/// without data access and with every sharing mode, so files that another
+/// process holds open, or that deny reading, are still identified.
+#[must_use]
+pub(crate) fn hardlink_identity(path: &Path) -> Option<(u64, u64)> {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    // FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE
+    const SHARE_ALL: u32 = 0x1 | 0x2 | 0x4;
+
+    let file = std::fs::OpenOptions::new()
+        .access_mode(0)
+        .share_mode(SHARE_ALL)
+        .open(path)
+        .ok()?;
+    let identity = identity_of(&file)?;
+    if identity.links > 1 {
+        identity.id
+    } else {
+        None
+    }
+}
+
+fn identity_of(file: &std::fs::File) -> Option<super::FileIdentity> {
     // SAFETY: zero is a valid bit pattern for a struct of plain integers.
     let mut info: ByHandleFileInformation = unsafe { std::mem::zeroed() };
 

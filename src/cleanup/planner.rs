@@ -103,6 +103,12 @@ pub struct CleanupPlan {
     pub groups: Vec<CleanupGroup>,
     /// Categories reported but never offered.
     pub protected: Vec<ProtectedSummary>,
+    /// Sparse or compressed files inside the locations counted by
+    /// [`CleanupPlan::recoverable`]. They occupy less on disk than their
+    /// length, so when this is non-zero, deleting them frees less than the
+    /// recoverable figure says. For age-limited locations the count covers
+    /// every file there, not only the aged ones.
+    pub sparse_files: u64,
 }
 
 impl CleanupPlan {
@@ -113,7 +119,7 @@ impl CleanupPlan {
     #[must_use]
     pub fn from_scan_with(scan: &ScanResult, stale_days: u32) -> Self {
         let mut collected: BTreeMap<GroupKey, GroupAccumulator> = BTreeMap::new();
-        collect_targets(&scan.tree, stale_days, &mut collected);
+        let sparse_files = collect_targets(&scan.tree, stale_days, &mut collected);
 
         let mut groups: Vec<CleanupGroup> = collected
             .into_values()
@@ -144,6 +150,7 @@ impl CleanupPlan {
             root: scan.root.clone(),
             groups,
             protected: protected_summary(scan),
+            sparse_files,
         }
     }
 
@@ -256,11 +263,14 @@ impl GroupAccumulator {
 /// Without that suppression a `.next` inside an already-targeted project
 /// directory would be counted twice, and the executor would try to delete a
 /// path whose parent it had just removed.
+///
+/// Returns how many sparse or compressed files the recoverable targets hold.
 fn collect_targets(
     tree: &DirTree,
     stale_days: u32,
     groups: &mut BTreeMap<GroupKey, GroupAccumulator>,
-) {
+) -> u64 {
+    let mut sparse_files: u64 = 0;
     let mut stack: Vec<NodeId> = vec![tree.root()];
 
     while let Some(id) = stack.pop() {
@@ -290,6 +300,10 @@ fn collect_targets(
                     });
                 entry.bytes = entry.bytes.saturating_add(target.bytes);
                 entry.targets.push(target);
+                // The same filter `CleanupPlan::recoverable` applies.
+                if detection.cleanup.is_deletable() {
+                    sparse_files = sparse_files.saturating_add(node.total.sparse_files);
+                }
             }
         }
 
@@ -297,6 +311,7 @@ fn collect_targets(
             stack.extend(node.children.iter().copied());
         }
     }
+    sparse_files
 }
 
 fn build_target(
@@ -423,6 +438,7 @@ mod tests {
                 files: 1,
                 dirs: 1,
                 stale_bytes: stale,
+                ..Totals::default()
             },
             detection,
             truncated: false,

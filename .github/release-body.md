@@ -51,6 +51,16 @@ promise across distributions, so build it with
 shasum -a 256 -c SHA256SUMS --ignore-missing
 ```
 
+Every archive and `SHA256SUMS` also carry signed build provenance, attached as
+`provenance.sigstore.jsonl`. Check that a file was built by this repository's
+release workflow with the [GitHub CLI](https://cli.github.com):
+
+```sh
+gh attestation verify <file> --repo Juuzoe/bloatrail \
+  --bundle provenance.sigstore.jsonl \
+  --signer-workflow Juuzoe/bloatrail/.github/workflows/release.yml
+```
+
 Downloads through a browser are quarantined by macOS. Either use the install
 script above, which is not affected, or clear the flag:
 

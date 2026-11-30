@@ -23,6 +23,12 @@ pub fn is_reparse_point(meta: &Metadata) -> bool {
     meta.file_type().is_symlink()
 }
 
+/// Allocation is unavailable, so a file is taken to occupy its length.
+#[must_use]
+pub(crate) fn allocated_size(meta: &Metadata, _path: impl FnOnce() -> std::path::PathBuf) -> u64 {
+    meta.len()
+}
+
 /// Filesystem identity is unavailable, so `--same-filesystem` cannot restrict
 /// traversal on this target.
 #[must_use]

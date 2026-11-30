@@ -27,6 +27,12 @@ pub struct Totals {
     pub dirs: u64,
     /// Bytes held by files older than the scan's age threshold.
     pub stale_bytes: u64,
+    /// Bytes the files occupy on disk, as opposed to `bytes`, their apparent
+    /// length. Lower for sparse and compressed files.
+    pub allocated: u64,
+    /// Files that occupy less on disk than their apparent length: sparse
+    /// files, compressed files and cloud placeholders.
+    pub sparse_files: u64,
 }
 
 impl Totals {
@@ -37,13 +43,20 @@ impl Totals {
         self.files = self.files.saturating_add(other.files);
         self.dirs = self.dirs.saturating_add(other.dirs);
         self.stale_bytes = self.stale_bytes.saturating_add(other.stale_bytes);
+        self.allocated = self.allocated.saturating_add(other.allocated);
+        self.sparse_files = self.sparse_files.saturating_add(other.sparse_files);
     }
 
-    /// Record one file.
+    /// Record one file of `bytes` apparent length occupying `allocated` bytes
+    /// on disk.
     #[inline]
-    pub fn add_file(&mut self, bytes: u64, stale: bool) {
+    pub fn add_file(&mut self, bytes: u64, allocated: u64, stale: bool) {
         self.bytes = self.bytes.saturating_add(bytes);
+        self.allocated = self.allocated.saturating_add(allocated);
         self.files = self.files.saturating_add(1);
+        if allocated < bytes {
+            self.sparse_files = self.sparse_files.saturating_add(1);
+        }
         if stale {
             self.stale_bytes = self.stale_bytes.saturating_add(bytes);
         }
@@ -284,12 +297,14 @@ mod tests {
     #[test]
     fn totals_merge_additively() {
         let mut a = Totals::default();
-        a.add_file(100, true);
+        a.add_file(100, 100, true);
         let mut b = Totals::default();
-        b.add_file(50, false);
+        b.add_file(50, 10, false);
         a.merge(&b);
         assert_eq!(a.bytes, 150);
+        assert_eq!(a.allocated, 110);
         assert_eq!(a.files, 2);
+        assert_eq!(a.sparse_files, 1);
         assert_eq!(a.stale_bytes, 100);
     }
 

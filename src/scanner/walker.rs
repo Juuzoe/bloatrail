@@ -78,11 +78,12 @@ pub(crate) struct Walk<'a> {
     top: TopShared,
     root_volume: Option<u64>,
     stale_before: Option<u64>,
-    /// Hard-linked files already counted, keyed by `(device, inode)`.
+    /// Hard-linked files already counted, keyed by `(device, inode)` on Unix
+    /// and `(volume serial, file index)` on Windows.
     ///
     /// Only consulted for files whose link count exceeds one, so this stays
     /// empty on the overwhelming majority of machines.
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     hardlinks: Mutex<std::collections::HashSet<(u64, u64)>>,
     /// Canonical paths already visited; only used when following symlinks.
     visited: Mutex<std::collections::HashSet<std::path::PathBuf>>,
@@ -151,9 +152,12 @@ struct FileRecord {
     raw: OsString,
     /// Display name, possibly lossy.
     name: Box<str>,
+    /// Apparent length in bytes.
     size: u64,
+    /// Bytes occupied on disk; below `size` for sparse and compressed files.
+    allocated: u64,
     modified: Option<u64>,
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     identity: Option<(u64, u64)>,
 }
 
@@ -185,7 +189,7 @@ impl<'a> Walk<'a> {
             top: TopShared::new(options.top_files.max(1)),
             root_volume,
             stale_before,
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             hardlinks: Mutex::new(std::collections::HashSet::new()),
             visited: Mutex::new(std::collections::HashSet::new()),
         }
@@ -352,8 +356,9 @@ impl<'a> Walk<'a> {
                     raw: raw_name.to_os_string(),
                     name: name.into(),
                     size: meta.len(),
+                    allocated: platform::allocated_size(&meta, || parent.join(raw_name)),
                     modified: modified_secs(&meta),
-                    #[cfg(unix)]
+                    #[cfg(any(unix, windows))]
                     identity: None,
                 });
             }
@@ -378,9 +383,12 @@ impl<'a> Walk<'a> {
             raw: raw_name.to_os_string(),
             name: name.into(),
             size: meta.len(),
+            allocated: platform::allocated_size(&meta, || parent.join(raw_name)),
             modified: modified_secs(&meta),
             #[cfg(unix)]
             identity: hardlink_identity(&meta),
+            #[cfg(windows)]
+            identity: platform::hardlink_identity(&parent.join(raw_name)),
         });
     }
 
@@ -410,8 +418,9 @@ impl<'a> Walk<'a> {
                         raw: raw_name.to_os_string(),
                         name: name.into(),
                         size: target.len(),
+                        allocated: platform::allocated_size(&target, || path.clone()),
                         modified: modified_secs(&target),
-                        #[cfg(unix)]
+                        #[cfg(any(unix, windows))]
                         identity: None,
                     });
                     return;
@@ -482,7 +491,7 @@ impl<'a> Walk<'a> {
     }
 
     /// Whether this file was already counted through another hard link.
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     fn already_counted(&self, identity: Option<(u64, u64)>) -> bool {
         let Some(identity) = identity else {
             return false;
@@ -493,11 +502,9 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// Windows exposes a file's link count only through an open handle, so
-    /// detecting hard links would cost one `CreateFile` per file. Hard links are
-    /// rare enough there that the trade is not worth making; this limitation is
-    /// documented rather than silently approximated.
-    #[cfg(not(unix))]
+    /// Targets without a file identity cannot recognise hard links, so every
+    /// name counts.
+    #[cfg(not(any(unix, windows)))]
     #[inline]
     fn already_counted(&self, _identity: Option<(u64, u64)>) -> bool {
         false
@@ -621,7 +628,7 @@ impl<'a> Walk<'a> {
                 continue;
             }
             let stale = self.is_stale(file.modified);
-            own.add_file(file.size, stale);
+            own.add_file(file.size, file.allocated, stale);
             self.counters.file(file.size);
 
             let category = file_category.unwrap_or_else(|| categorize_file(&file.name));
@@ -757,12 +764,12 @@ fn unwrap_lock<T>(mutex: Mutex<T>) -> T {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn file_identity(file: &FileRecord) -> Option<(u64, u64)> {
     file.identity
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn file_identity(_file: &FileRecord) -> Option<(u64, u64)> {
     None
 }

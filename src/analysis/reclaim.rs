@@ -93,6 +93,7 @@ mod tests {
             files: 1,
             dirs: 0,
             stale_bytes: stale,
+            ..Totals::default()
         }
     }
 
