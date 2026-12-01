@@ -76,12 +76,12 @@ signed through Sigstore with a certificate that names this repository and
 What the install scripts check, in order, before extracting anything:
 
 1. The archive's SHA-256 matches its line in `SHA256SUMS`.
-2. For every release after 0.5.0, `gh attestation verify` confirms the archive
-   was built by this repository's release workflow, using the
-   [GitHub CLI](https://cli.github.com) (2.49 or newer). A failed check stops
+2. For v0.5.0, the first signed release, and every later one,
+   `gh attestation verify` confirms the archive was built by this repository's
+   release workflow, using the [GitHub CLI](https://cli.github.com) (2.49 or newer). A failed check stops
    the install. So does a missing `gh` or a missing `provenance.sigstore.jsonl`:
-   whoever could replace the archive could also delete the bundle. Releases up
-   to 0.5.0 predate the bundle, so for them the scripts warn and rely on the
+   whoever could replace the archive could also delete the bundle. Releases
+   before 0.5.0 predate the bundle, so for them the scripts warn and rely on the
    checksum alone.
 
 `BLOATRAIL_NO_VERIFY=1` lets the install go ahead when the checksum file or the
@@ -92,7 +92,7 @@ To verify an archive by hand, download it with `provenance.sigstore.jsonl` and
 run:
 
 ```sh
-gh attestation verify bloatrail-v0.5.1-x86_64-unknown-linux-musl.tar.gz \
+gh attestation verify bloatrail-v0.5.0-x86_64-unknown-linux-musl.tar.gz \
   --repo Juuzoe/bloatrail \
   --bundle provenance.sigstore.jsonl \
   --signer-workflow Juuzoe/bloatrail/.github/workflows/release.yml
