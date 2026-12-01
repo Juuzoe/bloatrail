@@ -374,7 +374,7 @@ The dialog restates the exact scope, Cancel holds focus, and Escape closes it.
 Removals from the app go to the Recycle Bin. Permanent deletion lives in the
 CLI, behind a flag you have to type.
 
-![A confirmation dialog reading "Move 6.6 GB in 8 locations to the Recycle Bin?" with each group itemised and Cancel focused](https://raw.githubusercontent.com/Juuzoe/bloatrail/main/docs/screenshots/confirm.png)
+![A confirmation dialog reading "Move 6.3 GB in 7 locations to the Recycle Bin?" with each group itemised and Cancel focused](https://raw.githubusercontent.com/Juuzoe/bloatrail/main/docs/screenshots/confirm.png)
 
 ### Find the individual files
 
