@@ -25,6 +25,9 @@ Notable changes to Bloatrail. Versions follow [semantic versioning](https://semv
 - Permanent deletion checks each target again just before removing it, and
   refuses one that has become a symlink or junction since it was verified, so
   the deletion does not follow it.
+- The desktop app's Move to Recycle Bin confirmation lists the full path of
+  every location in every selected group, in a list that scrolls.
+- On macOS, the desktop app's cleanup button, report and confirmation say Trash.
 
 ### The desktop app moves to eframe 0.37
 
@@ -61,11 +64,12 @@ Notable changes to Bloatrail. Versions follow [semantic versioning](https://semv
   `SHA256SUMS`, and attaches the bundle to the release as
   `provenance.sigstore.jsonl`. The
   [README](README.md#verifying-a-release) shows how to check it by hand.
-- For releases after 0.5.0, the install scripts verify the archive against it
-  with the GitHub CLI (`gh` 2.49 or newer). A failed check stops the install. A
-  missing `gh` or bundle also stops it unless `BLOATRAIL_NO_VERIFY=1` is set.
-  For 0.5.0 and earlier, the scripts warn that provenance was not checked and
-  rely on the checksum.
+- From 0.5.0 onwards, the install scripts require provenance: they verify the
+  archive against it with the GitHub CLI (`gh` 2.49 or newer). A failed check
+  stops the install. A missing `gh` or bundle also stops it unless
+  `BLOATRAIL_NO_VERIFY=1` is set.
+- Releases before 0.5.0 have no provenance. For them the scripts warn that
+  provenance was not checked and rely on the checksum.
 
 ### Dependencies
 

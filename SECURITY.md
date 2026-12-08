@@ -30,7 +30,7 @@ security bugs, and these are the ones worth reporting privately:
   dry run are the safety mechanism; a case where the plan shown and the plan
   executed differ is a security bug, not a display bug.
 - **Install script verification.** `install.sh` and `install.ps1` fetch an
-  archive and check it against `SHA256SUMS` and, for releases after 0.5.0, the
+  archive and check it against `SHA256SUMS` and, from 0.5.0 onwards, the
   signed build provenance, before writing anything. Any way to
   get an unverified or substituted archive past that check, or to make the
   scripts write outside the install directory.

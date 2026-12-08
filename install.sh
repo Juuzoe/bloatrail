@@ -4,13 +4,13 @@
 #   curl -fsSL https://raw.githubusercontent.com/Juuzoe/bloatrail/main/install.sh | sh
 #
 # Downloads the release archive for this machine, checks it against the
-# published checksum and, for releases after 0.5.0, against the signed build
+# published checksum and, for release 0.5.0 and later, against the signed build
 # provenance using the GitHub CLI, then copies the binaries into place.
 #
 #   BLOATRAIL_VERSION       install a specific tag instead of the latest
 #   BLOATRAIL_INSTALL_DIR   install somewhere other than the default
-#   BLOATRAIL_NO_VERIFY=1   proceed even if the checksum or, for releases after
-#                           0.5.0, the build provenance cannot be checked
+#   BLOATRAIL_NO_VERIFY=1   proceed even if the checksum or, for release 0.5.0
+#                           and later, the build provenance cannot be checked
 
 set -eu
 
@@ -157,8 +157,8 @@ The download does not match what the release publishes. Nothing was installed."
     info "Checksum verified"
 }
 
-# True for every release after 0.5.0, the first ones to carry a signed
-# provenance bundle. A tag that cannot be read as MAJOR.MINOR.PATCH is treated
+# True for 0.5.0, the first release to carry a signed provenance bundle, and
+# every later one. A tag that cannot be read as MAJOR.MINOR.PATCH is treated
 # as new, so an odd name never relaxes the check.
 publishes_provenance() {
     v=${1#v}
@@ -174,7 +174,7 @@ publishes_provenance() {
     case "$major$minor$patch" in
         "" | *[!0-9]*) return 0 ;;
     esac
-    [ "$major" -gt 0 ] || [ "$minor" -gt 5 ] || { [ "$minor" -eq 5 ] && [ "$patch" -gt 0 ]; }
+    [ "$major" -gt 0 ] || [ "$minor" -ge 5 ]
 }
 
 # The checksum file comes from the same release as the archive, so it catches
@@ -186,11 +186,11 @@ verify_provenance() {
     bundle="$3"
     release="$4"
 
-    # Releases up to 0.5.0 were published before provenance was signed, so for
+    # Releases before 0.5.0 were published before provenance was signed, so for
     # them alone the checksum is all there is.
     if ! publishes_provenance "$release"; then
         warn "build provenance not checked: $release predates signed provenance
-  (releases up to 0.5.0 have none). Relying on the checksum alone."
+  (releases before 0.5.0 have none). Relying on the checksum alone."
         return
     fi
 

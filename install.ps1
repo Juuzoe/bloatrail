@@ -6,7 +6,7 @@
     irm https://raw.githubusercontent.com/Juuzoe/bloatrail/main/install.ps1 | iex
 
     Downloads the release archive for this machine, checks it against the
-    published checksum and, for releases after 0.5.0, against the signed
+    published checksum and, for release 0.5.0 and later, against the signed
     build provenance using the GitHub CLI, then copies the binaries into place. Nothing is
     installed system-wide and no registry keys are written beyond the user's
     PATH.
@@ -17,7 +17,7 @@
       $env:BLOATRAIL_VERSION      = 'v0.5.0'   # install a specific tag
       $env:BLOATRAIL_INSTALL_DIR  = 'C:\tools' # install somewhere else
       $env:BLOATRAIL_NO_VERIFY    = '1'        # proceed without a checksum or,
-                                               # after 0.5.0, without provenance
+                                               # from 0.5.0 on, without provenance
 #>
 
 # Everything lives in a function so that `iex` does not leave StrictMode and
@@ -154,18 +154,18 @@ function Install-Bloatrail {
         # relaxed so that Windows PowerShell does not turn their stderr into a
         # terminating error; the exit code decides.
         #
-        # Releases up to 0.5.0 were published before provenance was signed, so
+        # Releases before 0.5.0 were published before provenance was signed, so
         # for them alone the checksum is all there is. A tag that cannot be read
         # as MAJOR.MINOR.PATCH is treated as new, so an odd name never relaxes
         # the check.
         $plain = ($Version -replace '^v', '') -replace '[-+].*$', ''
         $hasProvenance = $true
-        if ($plain -match '^\d+\.\d+\.\d+$' -and [version]$plain -le [version]'0.5.0') {
+        if ($plain -match '^\d+\.\d+\.\d+$' -and [version]$plain -lt [version]'0.5.0') {
             $hasProvenance = $false
         }
 
         if (-not $hasProvenance) {
-            Write-Warning "Build provenance not checked: $Version predates signed provenance (releases up to 0.5.0 have none). Relying on the checksum alone."
+            Write-Warning "Build provenance not checked: $Version predates signed provenance (releases before 0.5.0 have none). Relying on the checksum alone."
         } else {
             # From here a missing check is treated like a missing checksum:
             # anyone able to replace the archive could also delete the bundle.
