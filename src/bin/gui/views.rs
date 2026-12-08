@@ -21,6 +21,13 @@ use crate::app::{App, Bundle, LargestMode, View};
 const ROW_HEIGHT: f32 = 22.0;
 const TREE_CHILD_LIMIT: usize = 60;
 
+/// What the interface calls the place removed items go to.
+const TRASH_NAME: &str = if cfg!(target_os = "macos") {
+    "Trash"
+} else {
+    "Recycle Bin"
+};
+
 // ---------------------------------------------------------------------------
 // Palette
 // ---------------------------------------------------------------------------
@@ -710,9 +717,10 @@ fn cleanup(app: &mut App, bundle: &Arc<Bundle>, ui: &mut egui::Ui, ctx: &egui::C
             let any = bytes > 0 || locations > 0;
             let busy = app.cleaning;
 
-            let remove =
-                egui::Button::new(RichText::new("Move to Recycle Bin…").color(on_accent(dark)))
-                    .fill(accent(dark));
+            let remove = egui::Button::new(
+                RichText::new(format!("Move to {TRASH_NAME}…")).color(on_accent(dark)),
+            )
+            .fill(accent(dark));
             if ui.add_enabled(any && !busy, remove).clicked() {
                 app.confirm_open = true;
                 app.confirm_just_opened = true;
@@ -793,9 +801,9 @@ fn report_block(
 ) {
     let dark = ui.visuals().dark_mode;
     let heading = if report.dry_run {
-        "Preview: nothing was changed"
+        "Preview: nothing was changed".to_string()
     } else {
-        "Moved to Recycle Bin"
+        format!("Moved to {TRASH_NAME}")
     };
     ui.label(RichText::new(heading).strong());
 
@@ -844,7 +852,7 @@ fn report_block(
     if !report.dry_run && !report.removed.is_empty() {
         ui.label(dim(
             ui,
-            "Restore anything you want back from the Recycle Bin.",
+            format!("Restore anything you want back from the {TRASH_NAME}."),
         ));
     }
 }
@@ -867,7 +875,7 @@ fn confirm_dialog(app: &mut App, bundle: &Arc<Bundle>, ctx: &egui::Context) {
     // below are the ones it acts on.
     let selection = app.selection(&bundle.plan);
 
-    egui::Window::new("Move to Recycle Bin")
+    egui::Window::new(format!("Move to {TRASH_NAME}"))
         // Above the dimming layer, which shares `Order::Middle` with windows:
         // egui does not promise how two layers of one order stack.
         .order(egui::Order::Foreground)
@@ -879,7 +887,7 @@ fn confirm_dialog(app: &mut App, bundle: &Arc<Bundle>, ctx: &egui::Context) {
             // Fixed, so that long paths have a width to wrap at.
             ui.set_width(520.0);
             ui.label(format!(
-                "Move {} in {} location{} to the Recycle Bin?",
+                "Move {} in {} location{} to the {TRASH_NAME}?",
                 ByteSize(bytes),
                 locations,
                 if locations == 1 { "" } else { "s" }
@@ -919,8 +927,10 @@ fn confirm_dialog(app: &mut App, bundle: &Arc<Bundle>, ctx: &egui::Context) {
             ui.add_space(6.0);
             ui.label(dim(
                 ui,
-                "Bloatrail re-checks every location before removing it. You can \
-                 restore items from the Recycle Bin.",
+                format!(
+                    "Bloatrail re-checks every location before removing it. You can \
+                     restore items from the {TRASH_NAME}."
+                ),
             ));
             ui.add_space(10.0);
 
@@ -935,7 +945,7 @@ fn confirm_dialog(app: &mut App, bundle: &Arc<Bundle>, ctx: &egui::Context) {
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let go = egui::Button::new(
-                        RichText::new("Move to Recycle Bin").color(on_accent(dark)),
+                        RichText::new(format!("Move to {TRASH_NAME}")).color(on_accent(dark)),
                     )
                     .fill(accent(dark));
                     if ui.add(go).clicked() {
