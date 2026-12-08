@@ -28,6 +28,9 @@ Notable changes to Bloatrail. Versions follow [semantic versioning](https://semv
 - The desktop app's Move to Recycle Bin confirmation lists the full path of
   every location in every selected group, in a list that scrolls.
 - On macOS, the desktop app's cleanup button, report and confirmation say Trash.
+- After a removal, the desktop app takes the removed files out of the Cleanup
+  view's list and totals, and updates the Growth view's recoverable figure to
+  match.
 
 ### The desktop app moves to eframe 0.37
 
