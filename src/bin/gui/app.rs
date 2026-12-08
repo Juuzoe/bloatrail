@@ -391,12 +391,16 @@ impl App {
                 Msg::CleanFinished(report) => {
                     self.cleaning = false;
                     let was_real = !report.dry_run;
-                    self.last_report = Some(*report);
                     if was_real {
-                        // The disk changed; the old plan and selection no
-                        // longer describe it.
+                        // The disk changed; the old selection no longer
+                        // describes it, and the plan must stop offering what
+                        // is already in the trash.
                         self.selected_groups.clear();
+                        if !report.removed.is_empty() {
+                            self.drop_removed(&report);
+                        }
                     }
+                    self.last_report = Some(*report);
                 }
                 Msg::WorkerDied(what) => {
                     self.error = Some(format!("the {what} worker stopped unexpectedly"));
@@ -415,6 +419,227 @@ impl App {
                 }
             }
         }
+    }
+
+    /// Take what a real removal moved to the trash out of the showing plan.
+    fn drop_removed(&mut self, report: &ExecutionReport) {
+        let Phase::Ready(bundle) = &mut self.phase else {
+            return;
+        };
+        // `poll` runs at the top of the frame, before the views take their
+        // handle, and the removal worker holds none, so this is the only one.
+        if let Some(bundle) = Arc::get_mut(bundle) {
+            drop_removed_targets(&mut bundle.plan, report);
+        }
+    }
+}
+
+/// Remove from `plan` everything `report` says was removed.
+///
+/// A whole-directory target goes once its path was removed. An age-limited
+/// target loses the bytes of the files removed beneath it, and goes when that
+/// leaves nothing or when its sweep removed files and reported no failure.
+/// Groups are re-totalled from what remains and dropped once empty. Paths
+/// that failed are absent from `report.removed`, so they stay listed.
+fn drop_removed_targets(plan: &mut CleanupPlan, report: &ExecutionReport) {
+    use bloatrail::cleanup::planner::TargetKind;
+    use std::path::Path;
+
+    let removed: HashSet<&Path> = report.removed.iter().map(|r| r.path.as_path()).collect();
+    let directory_targets: HashSet<&Path> = plan
+        .groups
+        .iter()
+        .flat_map(|group| &group.targets)
+        .filter(|target| target.kind == TargetKind::Directory)
+        .map(|target| target.path.as_path())
+        .collect();
+    let aged_roots: Vec<PathBuf> = plan
+        .groups
+        .iter()
+        .flat_map(|group| &group.targets)
+        .filter(|target| matches!(target.kind, TargetKind::AgedFiles { .. }))
+        .map(|target| target.path.clone())
+        .collect();
+
+    // Bytes and files removed beneath each age-limited target, attributing
+    // every file to the deepest such target that contains it.
+    let mut swept: std::collections::HashMap<PathBuf, (u64, u64)> = Default::default();
+    for removal in &report.removed {
+        if directory_targets.contains(removal.path.as_path()) {
+            continue;
+        }
+        let owner = aged_roots
+            .iter()
+            .filter(|root| removal.path.starts_with(root) && removal.path != **root)
+            .max_by_key(|root| root.components().count());
+        if let Some(owner) = owner {
+            let entry = swept.entry(owner.clone()).or_default();
+            entry.0 = entry.0.saturating_add(removal.bytes);
+            entry.1 += 1;
+        }
+    }
+
+    let mut emptied = vec![false; plan.groups.len()];
+    for (group, emptied) in plan.groups.iter_mut().zip(&mut emptied) {
+        let before = group.targets.len();
+        let mut changed = false;
+        group.targets.retain_mut(|target| match target.kind {
+            TargetKind::Directory => !removed.contains(target.path.as_path()),
+            TargetKind::AgedFiles { .. } => {
+                let Some(&(bytes, files)) = swept.get(&target.path) else {
+                    return true;
+                };
+                changed = true;
+                target.bytes = target.bytes.saturating_sub(bytes);
+                target.files = target.files.saturating_sub(files);
+                let failed_here = report
+                    .failures
+                    .iter()
+                    .any(|failure| failure.path.starts_with(&target.path));
+                target.bytes > 0 && failed_here
+            }
+            TargetKind::External => true,
+        });
+        if changed || group.targets.len() != before {
+            group.bytes = group.targets.iter().map(|target| target.bytes).sum();
+        }
+        *emptied = before > 0 && group.targets.is_empty();
+    }
+    let mut emptied = emptied.into_iter();
+    plan.groups.retain(|_| !emptied.next().unwrap_or(false));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bloatrail::analysis::domain::{Category, Confidence, Detection};
+    use bloatrail::cleanup::executor::{Failure, Removal, RemovalMethod};
+    use bloatrail::cleanup::planner::{CleanupTarget, TargetKind};
+
+    fn target(path: &str, bytes: u64, kind: TargetKind) -> CleanupTarget {
+        CleanupTarget {
+            path: PathBuf::from(path),
+            bytes,
+            files: 4,
+            kind,
+            confidence: Confidence::High,
+            detection: Detection::new(
+                Category::BuildArtifact,
+                Confidence::High,
+                CleanupSafety::Safe,
+                "test",
+            ),
+        }
+    }
+
+    fn group(index: usize, targets: Vec<CleanupTarget>) -> CleanupGroup {
+        CleanupGroup {
+            index: Some(index),
+            title: format!("group {index}"),
+            safety: CleanupSafety::Safe,
+            category: Category::BuildArtifact,
+            technology: None,
+            evidence: Vec::new(),
+            regenerated_by: None,
+            bytes: targets.iter().map(|t| t.bytes).sum(),
+            targets,
+            external: false,
+        }
+    }
+
+    fn plan(groups: Vec<CleanupGroup>) -> CleanupPlan {
+        CleanupPlan {
+            root: PathBuf::from("/r"),
+            groups,
+            protected: Vec::new(),
+            sparse_files: 0,
+        }
+    }
+
+    fn removal(path: &str, bytes: u64) -> Removal {
+        Removal {
+            path: PathBuf::from(path),
+            bytes,
+            method: RemovalMethod::Trash,
+        }
+    }
+
+    fn failure(path: &str) -> Failure {
+        Failure {
+            path: PathBuf::from(path),
+            reason: "locked".to_string(),
+            refused: false,
+        }
+    }
+
+    #[test]
+    fn removed_directories_and_emptied_groups_disappear() {
+        let mut plan = plan(vec![
+            group(1, vec![target("/r/a/target", 100, TargetKind::Directory)]),
+            group(
+                2,
+                vec![
+                    target("/r/b/node_modules", 50, TargetKind::Directory),
+                    target("/r/c/node_modules", 30, TargetKind::Directory),
+                ],
+            ),
+        ]);
+        let report = ExecutionReport {
+            removed: vec![removal("/r/a/target", 100), removal("/r/b/node_modules", 50)],
+            failures: vec![failure("/r/c/node_modules")],
+            bytes_freed: 150,
+            dry_run: false,
+        };
+        drop_removed_targets(&mut plan, &report);
+
+        assert_eq!(plan.groups.len(), 1);
+        assert_eq!(plan.groups[0].title, "group 2");
+        assert_eq!(plan.groups[0].targets.len(), 1);
+        assert_eq!(plan.groups[0].targets[0].path, PathBuf::from("/r/c/node_modules"));
+        assert_eq!(plan.groups[0].bytes, 30);
+        assert_eq!(plan.recoverable().0, 30);
+    }
+
+    #[test]
+    fn aged_targets_shrink_and_go_once_fully_swept() {
+        let days = TargetKind::AgedFiles { days: 90 };
+        let mut plan = plan(vec![
+            group(1, vec![target("/r/Downloads", 100, days)]),
+            group(2, vec![target("/r/tmp", 40, days)]),
+        ]);
+        let report = ExecutionReport {
+            removed: vec![
+                removal("/r/Downloads/a.zip", 60),
+                removal("/r/tmp/x.log", 25),
+                removal("/r/tmp/y.log", 15),
+            ],
+            failures: vec![failure("/r/Downloads/b.zip")],
+            bytes_freed: 100,
+            dry_run: false,
+        };
+        drop_removed_targets(&mut plan, &report);
+
+        assert_eq!(plan.groups.len(), 1);
+        assert_eq!(plan.groups[0].targets[0].bytes, 40);
+        assert_eq!(plan.groups[0].targets[0].files, 3);
+        assert_eq!(plan.groups[0].bytes, 40);
+    }
+
+    #[test]
+    fn nothing_removed_leaves_the_plan_alone() {
+        let mut plan = plan(vec![group(
+            1,
+            vec![target("/r/a/target", 100, TargetKind::Directory)],
+        )]);
+        let report = ExecutionReport {
+            failures: vec![failure("/r/a/target")],
+            dry_run: false,
+            ..ExecutionReport::default()
+        };
+        drop_removed_targets(&mut plan, &report);
+
+        assert_eq!(plan.groups.len(), 1);
+        assert_eq!(plan.groups[0].bytes, 100);
     }
 }
 
