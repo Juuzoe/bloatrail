@@ -863,11 +863,9 @@ fn confirm_dialog(app: &mut App, bundle: &Arc<Bundle>, ctx: &egui::Context) {
     }
 
     let (bytes, locations) = app.selection_totals(&bundle.plan);
-    let selection: Vec<(String, u64)> = app
-        .selection(&bundle.plan)
-        .iter()
-        .map(|group| (group.title.clone(), group.bytes))
-        .collect();
+    // The groups `run_cleanup` hands to the executor, so the paths listed
+    // below are the ones it acts on.
+    let selection = app.selection(&bundle.plan);
 
     egui::Window::new("Move to Recycle Bin")
         // Above the dimming layer, which shares `Order::Middle` with windows:
@@ -878,7 +876,8 @@ fn confirm_dialog(app: &mut App, bundle: &Arc<Bundle>, ctx: &egui::Context) {
         .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
         .show(ctx, |ui| {
             let dark = ui.visuals().dark_mode;
-            ui.set_min_width(360.0);
+            // Fixed, so that long paths have a width to wrap at.
+            ui.set_width(520.0);
             ui.label(format!(
                 "Move {} in {} location{} to the Recycle Bin?",
                 ByteSize(bytes),
@@ -886,18 +885,37 @@ fn confirm_dialog(app: &mut App, bundle: &Arc<Bundle>, ctx: &egui::Context) {
                 if locations == 1 { "" } else { "s" }
             ));
             ui.add_space(6.0);
-            for (title, group_bytes) in selection.iter().take(8) {
-                ui.horizontal(|ui| {
-                    ui.add_space(8.0);
-                    ui.label(RichText::new(title).small());
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.label(mono(ByteSize(*group_bytes).to_string()).small());
+            // The list gets the window height less room for the title, the
+            // question, the note and the buttons, which therefore stay on
+            // screen however many paths there are.
+            let list_height = (ctx.viewport_rect().height() - 240.0).max(80.0);
+            let mut list = egui::ScrollArea::vertical()
+                .id_salt("confirm-paths")
+                .auto_shrink([false, true])
+                .max_height(list_height)
+                .min_scrolled_height(list_height);
+            // Each opening starts at the top, wherever the last one was left.
+            if app.confirm_just_opened {
+                list = list.vertical_scroll_offset(0.0);
+            }
+            list.show(ui, |ui| {
+                for group in &selection {
+                    ui.horizontal(|ui| {
+                        ui.add_space(8.0);
+                        ui.label(RichText::new(&group.title).small().strong());
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.label(mono(ByteSize(group.bytes).to_string()).small());
+                        });
                     });
-                });
-            }
-            if selection.len() > 8 {
-                ui.label(dim(ui, format!("… {} more groups", selection.len() - 8)));
-            }
+                    for target in &group.targets {
+                        ui.horizontal(|ui| {
+                            ui.add_space(20.0);
+                            let path = mono(bundle.known.display(&target.path)).small();
+                            ui.add(egui::Label::new(path).wrap());
+                        });
+                    }
+                }
+            });
             ui.add_space(6.0);
             ui.label(dim(
                 ui,

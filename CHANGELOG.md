@@ -25,6 +25,8 @@ Notable changes to Bloatrail. Versions follow [semantic versioning](https://semv
 - Permanent deletion checks each target again just before removing it, and
   refuses one that has become a symlink or junction since it was verified, so
   the deletion does not follow it.
+- The desktop app's Move to Recycle Bin confirmation lists the full path of
+  every location in every selected group, in a list that scrolls.
 
 ### The desktop app moves to eframe 0.37
 
