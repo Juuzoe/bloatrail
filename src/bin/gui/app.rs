@@ -429,19 +429,45 @@ impl App {
         // `poll` runs at the top of the frame, before the views take their
         // handle, and the removal worker holds none, so this is the only one.
         if let Some(bundle) = Arc::get_mut(bundle) {
-            drop_removed_targets(&mut bundle.plan, report);
+            let Bundle { scan, plan, .. } = bundle;
+            let stale_bytes = |path: &std::path::Path| {
+                scan.tree
+                    .find(path)
+                    .map_or(0, |id| scan.tree.node(id).total.stale_bytes)
+            };
+            drop_removed_targets(plan, report, stale_bytes);
         }
     }
+}
+
+/// What a removal took from beneath one age-limited target.
+#[derive(Default)]
+struct Swept {
+    /// Old-file bytes that are gone, as the target counts them.
+    bytes: u64,
+    /// Files removed one by one.
+    files: u64,
+    /// Whether this target's own sweep removed anything, as opposed to a
+    /// nested target's.
+    own_sweep: bool,
+    /// Whether anything beneath it failed to go.
+    failed: bool,
 }
 
 /// Remove from `plan` everything `report` says was removed.
 ///
 /// A whole-directory target goes once its path was removed. An age-limited
-/// target loses the bytes of the files removed beneath it, and goes when that
-/// leaves nothing or when its sweep removed files and reported no failure.
-/// Groups are re-totalled from what remains and dropped once empty. Paths
-/// that failed are absent from `report.removed`, so they stay listed.
-fn drop_removed_targets(plan: &mut CleanupPlan, report: &ExecutionReport) {
+/// target counts the old files of its whole subtree, so it loses the bytes of
+/// every file removed beneath it and, for a directory target nested inside it,
+/// that directory's old-file bytes as the scan measured them (`stale_bytes`).
+/// It stays listed whenever something beneath it failed to go; otherwise it
+/// goes once nothing old is left or once its own sweep ran. Groups are
+/// re-totalled from what remains and dropped once this removal emptied them.
+fn drop_removed_targets(
+    plan: &mut CleanupPlan,
+    report: &ExecutionReport,
+    stale_bytes: impl Fn(&std::path::Path) -> u64,
+) {
     use bloatrail::cleanup::planner::TargetKind;
     use std::path::Path;
 
@@ -460,22 +486,47 @@ fn drop_removed_targets(plan: &mut CleanupPlan, report: &ExecutionReport) {
         .filter(|target| matches!(target.kind, TargetKind::AgedFiles { .. }))
         .map(|target| target.path.clone())
         .collect();
+    let removed_dirs: Vec<&Path> = removed
+        .iter()
+        .copied()
+        .filter(|path| directory_targets.contains(path))
+        .collect();
+    let beneath = |path: &Path, root: &Path| path != root && path.starts_with(root);
 
-    // Bytes and files removed beneath each age-limited target, attributing
-    // every file to the deepest such target that contains it.
-    let mut swept: std::collections::HashMap<PathBuf, (u64, u64)> = Default::default();
-    for removal in &report.removed {
-        if directory_targets.contains(removal.path.as_path()) {
-            continue;
+    let mut swept: std::collections::HashMap<&Path, Swept> = Default::default();
+    for root in &aged_roots {
+        let root = root.as_path();
+        let mut entry = Swept::default();
+        for dir in removed_dirs.iter().filter(|dir| beneath(dir, root)) {
+            entry.bytes = entry.bytes.saturating_add(stale_bytes(dir));
         }
-        let owner = aged_roots
-            .iter()
-            .filter(|root| removal.path.starts_with(root) && removal.path != **root)
-            .max_by_key(|root| root.components().count());
-        if let Some(owner) = owner {
-            let entry = swept.entry(owner.clone()).or_default();
-            entry.0 = entry.0.saturating_add(removal.bytes);
-            entry.1 += 1;
+        for removal in &report.removed {
+            let path = removal.path.as_path();
+            // A directory target's removal is counted above, and files swept
+            // inside one that later went are already in its figure.
+            if directory_targets.contains(path)
+                || !beneath(path, root)
+                || removed_dirs.iter().any(|dir| beneath(path, dir))
+            {
+                continue;
+            }
+            entry.bytes = entry.bytes.saturating_add(removal.bytes);
+            entry.files += 1;
+            if !aged_roots
+                .iter()
+                .any(|other| beneath(other, root) && beneath(path, other))
+            {
+                entry.own_sweep = true;
+            }
+        }
+        // A failure at a nested directory target's own path belongs to that
+        // target, which stays listed in its own group.
+        entry.failed = report.failures.iter().any(|failure| {
+            let path = failure.path.as_path();
+            beneath(path, root) && !directory_targets.contains(path)
+        });
+        if entry.bytes > 0 || entry.files > 0 || entry.failed {
+            swept.insert(root, entry);
         }
     }
 
@@ -486,17 +537,13 @@ fn drop_removed_targets(plan: &mut CleanupPlan, report: &ExecutionReport) {
         group.targets.retain_mut(|target| match target.kind {
             TargetKind::Directory => !removed.contains(target.path.as_path()),
             TargetKind::AgedFiles { .. } => {
-                let Some(&(bytes, files)) = swept.get(&target.path) else {
+                let Some(entry) = swept.get(target.path.as_path()) else {
                     return true;
                 };
                 changed = true;
-                target.bytes = target.bytes.saturating_sub(bytes);
-                target.files = target.files.saturating_sub(files);
-                let failed_here = report
-                    .failures
-                    .iter()
-                    .any(|failure| failure.path.starts_with(&target.path));
-                target.bytes > 0 && failed_here
+                target.bytes = target.bytes.saturating_sub(entry.bytes);
+                target.files = target.files.saturating_sub(entry.files);
+                entry.failed || (target.bytes > 0 && !entry.own_sweep)
             }
             TargetKind::External => true,
         });
@@ -590,7 +637,7 @@ mod tests {
             bytes_freed: 150,
             dry_run: false,
         };
-        drop_removed_targets(&mut plan, &report);
+        drop_removed_targets(&mut plan, &report, |_| 0);
 
         assert_eq!(plan.groups.len(), 1);
         assert_eq!(plan.groups[0].title, "group 2");
@@ -617,7 +664,7 @@ mod tests {
             bytes_freed: 100,
             dry_run: false,
         };
-        drop_removed_targets(&mut plan, &report);
+        drop_removed_targets(&mut plan, &report, |_| 0);
 
         assert_eq!(plan.groups.len(), 1);
         assert_eq!(plan.groups[0].targets[0].bytes, 40);
@@ -636,10 +683,58 @@ mod tests {
             dry_run: false,
             ..ExecutionReport::default()
         };
-        drop_removed_targets(&mut plan, &report);
+        drop_removed_targets(&mut plan, &report, |_| 0);
 
         assert_eq!(plan.groups.len(), 1);
         assert_eq!(plan.groups[0].bytes, 100);
+    }
+
+    #[test]
+    fn a_nested_directory_takes_its_old_files_off_the_surrounding_target() {
+        let mut plan = plan(vec![
+            group(1, vec![target("/r/proj/target", 500, TargetKind::Directory)]),
+            group(2, vec![target("/r", 300, TargetKind::AgedFiles { days: 90 })]),
+        ]);
+        let report = ExecutionReport {
+            removed: vec![removal("/r/proj/target", 500)],
+            bytes_freed: 500,
+            dry_run: false,
+            ..ExecutionReport::default()
+        };
+        let stale = |path: &std::path::Path| {
+            if path == std::path::Path::new("/r/proj/target") {
+                120
+            } else {
+                0
+            }
+        };
+        drop_removed_targets(&mut plan, &report, stale);
+
+        assert_eq!(plan.groups.len(), 1);
+        assert_eq!(plan.groups[0].targets[0].path, PathBuf::from("/r"));
+        assert_eq!(plan.groups[0].bytes, 180);
+        assert_eq!(plan.recoverable().0, 180);
+    }
+
+    #[test]
+    fn an_aged_target_with_a_failure_stays_listed_even_when_its_bytes_run_out() {
+        let mut plan = plan(vec![group(
+            1,
+            vec![target("/r/Downloads", 100, TargetKind::AgedFiles { days: 90 })],
+        )]);
+        // Files that aged past the threshold after the scan push the removed
+        // bytes over the planned figure, yet one file failed to move.
+        let report = ExecutionReport {
+            removed: vec![removal("/r/Downloads/a.zip", 70), removal("/r/Downloads/b.zip", 50)],
+            failures: vec![failure("/r/Downloads/c.zip")],
+            bytes_freed: 120,
+            dry_run: false,
+        };
+        drop_removed_targets(&mut plan, &report, |_| 0);
+
+        assert_eq!(plan.groups.len(), 1);
+        assert_eq!(plan.groups[0].targets[0].path, PathBuf::from("/r/Downloads"));
+        assert!(plan.groups[0].is_selectable());
     }
 }
 
