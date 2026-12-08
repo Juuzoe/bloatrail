@@ -429,14 +429,33 @@ impl App {
         // `poll` runs at the top of the frame, before the views take their
         // handle, and the removal worker holds none, so this is the only one.
         if let Some(bundle) = Arc::get_mut(bundle) {
-            let Bundle { scan, plan, .. } = bundle;
+            let Bundle {
+                scan, plan, growth, ..
+            } = bundle;
             let stale_bytes = |path: &std::path::Path| {
                 scan.tree
                     .find(path)
                     .map_or(0, |id| scan.tree.node(id).total.stale_bytes)
             };
             drop_removed_targets(plan, report, stale_bytes);
+            // A stopped scan was not recorded, so the Growth view shows the
+            // last recorded scan's figure, which stays as it was recorded.
+            if !scan.cancelled {
+                follow_plan(growth.as_mut(), plan);
+            }
         }
+    }
+}
+
+/// Keep the Growth view's recoverable figure for this scan in step with the
+/// plan the Cleanup view offers.
+///
+/// The series ends with this scan, and the Growth view calls its figure what
+/// is recoverable "of what is here today", next to a button that opens the
+/// Cleanup view; once a removal has trimmed the plan, both must agree.
+fn follow_plan(growth: Option<&mut Growth>, plan: &CleanupPlan) {
+    if let Some(growth) = growth {
+        growth.reclaimable_now = Some(plan.recoverable().0);
     }
 }
 
@@ -456,7 +475,9 @@ struct Swept {
 
 /// Remove from `plan` everything `report` says was removed.
 ///
-/// A whole-directory target goes once its path was removed. An age-limited
+/// A whole-directory target goes once its path was removed; when a sweep
+/// around it removed files from inside it instead, it loses their bytes and
+/// goes once none of its files are left. An age-limited
 /// target counts the old files of its whole subtree, so it loses the bytes of
 /// every file removed beneath it and, for a directory target nested inside it,
 /// that directory's old-file bytes as the scan measured them (`stale_bytes`).
@@ -535,7 +556,32 @@ fn drop_removed_targets(
         let before = group.targets.len();
         let mut changed = false;
         group.targets.retain_mut(|target| match target.kind {
-            TargetKind::Directory => !removed.contains(target.path.as_path()),
+            TargetKind::Directory => {
+                let path = target.path.as_path();
+                if removed.contains(path) {
+                    return false;
+                }
+                // A sweep of an age-limited target around it can take its
+                // old files one by one while the directory itself stays.
+                let (bytes, files) = report
+                    .removed
+                    .iter()
+                    .filter(|removal| beneath(&removal.path, path))
+                    .fold((0u64, 0u64), |(bytes, files), removal| {
+                        (bytes.saturating_add(removal.bytes), files + 1)
+                    });
+                if files == 0 {
+                    return true;
+                }
+                changed = true;
+                target.bytes = target.bytes.saturating_sub(bytes);
+                target.files = target.files.saturating_sub(files);
+                target.files > 0
+                    || report
+                        .failures
+                        .iter()
+                        .any(|failure| beneath(&failure.path, path))
+            }
             TargetKind::AgedFiles { .. } => {
                 let Some(entry) = swept.get(target.path.as_path()) else {
                     return true;
@@ -554,6 +600,54 @@ fn drop_removed_targets(
     }
     let mut emptied = emptied.into_iter();
     plan.groups.retain(|_| !emptied.next().unwrap_or(false));
+}
+
+/// Record a finished scan and read back the series it joins.
+///
+/// Runs on the scan worker, so the history files are read and written off the
+/// UI thread. The snapshot is built by the same library function the CLI
+/// records through, with the default stale-days threshold the app's scans
+/// run with. Recording is best-effort, as in `bloatrail scan`: a read-only
+/// data directory costs the history, never the scan.
+///
+/// A scan stopped early is not recorded — its partial totals would read as
+/// shrinkage against the last full scan — so the series is then the record as
+/// it stood. Otherwise the series ends with this scan whether or not the save
+/// succeeded, the way `bloatrail growth` ends with its fresh scan.
+fn record_history(scan: &ScanResult) -> Option<Growth> {
+    let mut snapshots = history::load_all(&scan.root).unwrap_or_default();
+    if !scan.cancelled {
+        let snapshot = Snapshot::capture(scan, scanner::DEFAULT_STALE_DAYS);
+        let _ = history::save(&snapshot);
+        snapshots.push(snapshot);
+    }
+    history::growth(&snapshots)
+}
+
+/// One place for every style decision.
+///
+/// Deliberate constraints: no gradients, no icon fonts, no rounded cards. The
+/// look aims at a working desktop tool — hairline separators, 2px corners,
+/// monospace numerals — rather than a marketing page.
+fn configure_style(ctx: &egui::Context) {
+    ctx.all_styles_mut(|style| {
+        style.spacing.item_spacing = egui::vec2(8.0, 6.0);
+        style.spacing.button_padding = egui::vec2(12.0, 5.0);
+        style.spacing.menu_margin = egui::Margin::same(8);
+        style.spacing.scroll = egui::style::ScrollStyle::solid();
+
+        let corners = egui::CornerRadius::same(2);
+        style.visuals.widgets.noninteractive.corner_radius = corners;
+        style.visuals.widgets.inactive.corner_radius = corners;
+        style.visuals.widgets.hovered.corner_radius = corners;
+        style.visuals.widgets.active.corner_radius = corners;
+        style.visuals.widgets.open.corner_radius = corners;
+        style.visuals.window_corner_radius = egui::CornerRadius::same(4);
+        style.visuals.menu_corner_radius = egui::CornerRadius::same(2);
+
+        // Focus states must be visible for keyboard use.
+        style.visuals.selection.stroke.width = 1.0;
+    });
 }
 
 #[cfg(test)]
@@ -632,7 +726,10 @@ mod tests {
             ),
         ]);
         let report = ExecutionReport {
-            removed: vec![removal("/r/a/target", 100), removal("/r/b/node_modules", 50)],
+            removed: vec![
+                removal("/r/a/target", 100),
+                removal("/r/b/node_modules", 50),
+            ],
             failures: vec![failure("/r/c/node_modules")],
             bytes_freed: 150,
             dry_run: false,
@@ -642,7 +739,10 @@ mod tests {
         assert_eq!(plan.groups.len(), 1);
         assert_eq!(plan.groups[0].title, "group 2");
         assert_eq!(plan.groups[0].targets.len(), 1);
-        assert_eq!(plan.groups[0].targets[0].path, PathBuf::from("/r/c/node_modules"));
+        assert_eq!(
+            plan.groups[0].targets[0].path,
+            PathBuf::from("/r/c/node_modules")
+        );
         assert_eq!(plan.groups[0].bytes, 30);
         assert_eq!(plan.recoverable().0, 30);
     }
@@ -692,8 +792,14 @@ mod tests {
     #[test]
     fn a_nested_directory_takes_its_old_files_off_the_surrounding_target() {
         let mut plan = plan(vec![
-            group(1, vec![target("/r/proj/target", 500, TargetKind::Directory)]),
-            group(2, vec![target("/r", 300, TargetKind::AgedFiles { days: 90 })]),
+            group(
+                1,
+                vec![target("/r/proj/target", 500, TargetKind::Directory)],
+            ),
+            group(
+                2,
+                vec![target("/r", 300, TargetKind::AgedFiles { days: 90 })],
+            ),
         ]);
         let report = ExecutionReport {
             removed: vec![removal("/r/proj/target", 500)],
@@ -720,12 +826,19 @@ mod tests {
     fn an_aged_target_with_a_failure_stays_listed_even_when_its_bytes_run_out() {
         let mut plan = plan(vec![group(
             1,
-            vec![target("/r/Downloads", 100, TargetKind::AgedFiles { days: 90 })],
+            vec![target(
+                "/r/Downloads",
+                100,
+                TargetKind::AgedFiles { days: 90 },
+            )],
         )]);
         // Files that aged past the threshold after the scan push the removed
         // bytes over the planned figure, yet one file failed to move.
         let report = ExecutionReport {
-            removed: vec![removal("/r/Downloads/a.zip", 70), removal("/r/Downloads/b.zip", 50)],
+            removed: vec![
+                removal("/r/Downloads/a.zip", 70),
+                removal("/r/Downloads/b.zip", 50),
+            ],
             failures: vec![failure("/r/Downloads/c.zip")],
             bytes_freed: 120,
             dry_run: false,
@@ -733,55 +846,105 @@ mod tests {
         drop_removed_targets(&mut plan, &report, |_| 0);
 
         assert_eq!(plan.groups.len(), 1);
-        assert_eq!(plan.groups[0].targets[0].path, PathBuf::from("/r/Downloads"));
+        assert_eq!(
+            plan.groups[0].targets[0].path,
+            PathBuf::from("/r/Downloads")
+        );
         assert!(plan.groups[0].is_selectable());
     }
-}
 
-/// Record a finished scan and read back the series it joins.
-///
-/// Runs on the scan worker, so the history files are read and written off the
-/// UI thread. The snapshot is built by the same library function the CLI
-/// records through, with the default stale-days threshold the app's scans
-/// run with. Recording is best-effort, as in `bloatrail scan`: a read-only
-/// data directory costs the history, never the scan.
-///
-/// A scan stopped early is not recorded — its partial totals would read as
-/// shrinkage against the last full scan — so the series is then the record as
-/// it stood. Otherwise the series ends with this scan whether or not the save
-/// succeeded, the way `bloatrail growth` ends with its fresh scan.
-fn record_history(scan: &ScanResult) -> Option<Growth> {
-    let mut snapshots = history::load_all(&scan.root).unwrap_or_default();
-    if !scan.cancelled {
-        let snapshot = Snapshot::capture(scan, scanner::DEFAULT_STALE_DAYS);
-        let _ = history::save(&snapshot);
-        snapshots.push(snapshot);
+    #[test]
+    fn sweeping_only_the_outer_location_shrinks_a_directory_inside_it() {
+        let mut plan = plan(vec![
+            group(
+                1,
+                vec![target("/r/Temp", 70, TargetKind::AgedFiles { days: 90 })],
+            ),
+            group(
+                2,
+                vec![target("/r/Temp/app/__pycache__", 50, TargetKind::Directory)],
+            ),
+        ]);
+        // Only the Temp group was ticked; its sweep also took an old file
+        // from inside the separately offered `__pycache__`.
+        let report = ExecutionReport {
+            removed: vec![
+                removal("/r/Temp/old.log", 50),
+                removal("/r/Temp/app/__pycache__/m.pyc", 20),
+            ],
+            bytes_freed: 70,
+            dry_run: false,
+            ..ExecutionReport::default()
+        };
+        drop_removed_targets(&mut plan, &report, |_| 0);
+
+        assert_eq!(plan.groups.len(), 1);
+        let pycache = &plan.groups[0].targets[0];
+        assert_eq!(pycache.path, PathBuf::from("/r/Temp/app/__pycache__"));
+        assert_eq!(pycache.bytes, 30);
+        assert_eq!(pycache.files, 3);
+        assert_eq!(plan.groups[0].bytes, 30);
+        assert_eq!(plan.recoverable().0, 30);
     }
-    history::growth(&snapshots)
-}
 
-/// One place for every style decision.
-///
-/// Deliberate constraints: no gradients, no icon fonts, no rounded cards. The
-/// look aims at a working desktop tool — hairline separators, 2px corners,
-/// monospace numerals — rather than a marketing page.
-fn configure_style(ctx: &egui::Context) {
-    ctx.all_styles_mut(|style| {
-        style.spacing.item_spacing = egui::vec2(8.0, 6.0);
-        style.spacing.button_padding = egui::vec2(12.0, 5.0);
-        style.spacing.menu_margin = egui::Margin::same(8);
-        style.spacing.scroll = egui::style::ScrollStyle::solid();
+    #[test]
+    fn a_directory_whose_files_were_all_swept_goes() {
+        let mut plan = plan(vec![
+            group(
+                1,
+                vec![target("/r/Temp", 40, TargetKind::AgedFiles { days: 90 })],
+            ),
+            group(2, vec![target("/r/Temp/cache", 40, TargetKind::Directory)]),
+        ]);
+        let report = ExecutionReport {
+            removed: (0..4)
+                .map(|n| removal(&format!("/r/Temp/cache/{n}.bin"), 10))
+                .collect(),
+            bytes_freed: 40,
+            dry_run: false,
+            ..ExecutionReport::default()
+        };
+        drop_removed_targets(&mut plan, &report, |_| 0);
 
-        let corners = egui::CornerRadius::same(2);
-        style.visuals.widgets.noninteractive.corner_radius = corners;
-        style.visuals.widgets.inactive.corner_radius = corners;
-        style.visuals.widgets.hovered.corner_radius = corners;
-        style.visuals.widgets.active.corner_radius = corners;
-        style.visuals.widgets.open.corner_radius = corners;
-        style.visuals.window_corner_radius = egui::CornerRadius::same(4);
-        style.visuals.menu_corner_radius = egui::CornerRadius::same(2);
+        assert!(plan.groups.is_empty());
+        assert_eq!(plan.recoverable().0, 0);
+    }
 
-        // Focus states must be visible for keyboard use.
-        style.visuals.selection.stroke.width = 1.0;
-    });
+    fn growth(reclaimable_now: u64) -> Growth {
+        Growth {
+            points: Vec::new(),
+            span: 0,
+            categories: Vec::new(),
+            directories: Vec::new(),
+            net: 0,
+            volume: None,
+            reclaimable_now: Some(reclaimable_now),
+            coverage_changed_at: None,
+            earlier_scans: 0,
+            recorded_free_space: 0,
+        }
+    }
+
+    #[test]
+    fn the_growth_figure_follows_the_trimmed_plan() {
+        let mut plan = plan(vec![
+            group(1, vec![target("/r/a/target", 100, TargetKind::Directory)]),
+            group(
+                2,
+                vec![target("/r/b/node_modules", 30, TargetKind::Directory)],
+            ),
+        ]);
+        let mut growth = growth(plan.recoverable().0);
+        let report = ExecutionReport {
+            removed: vec![removal("/r/a/target", 100)],
+            bytes_freed: 100,
+            dry_run: false,
+            ..ExecutionReport::default()
+        };
+        drop_removed_targets(&mut plan, &report, |_| 0);
+        follow_plan(Some(&mut growth), &plan);
+
+        assert_eq!(growth.reclaimable_now, Some(30));
+        assert_eq!(growth.reclaimable_now, Some(plan.recoverable().0));
+    }
 }
