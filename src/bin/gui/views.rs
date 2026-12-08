@@ -1009,7 +1009,7 @@ fn largest(app: &mut App, bundle: &Arc<Bundle>, ui: &mut egui::Ui) {
                 }
             }
             LargestMode::Directories => {
-                for (rank, (id, bytes)) in scan.largest_directories(60).into_iter().enumerate() {
+                for (rank, &(id, bytes)) in bundle.largest_directories.iter().enumerate() {
                     let node = scan.tree.node(id);
                     ui.allocate_ui_with_layout(
                         egui::vec2(ui.available_width(), ROW_HEIGHT),

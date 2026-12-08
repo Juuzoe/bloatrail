@@ -50,6 +50,9 @@ pub struct Bundle {
     pub scan: ScanResult,
     /// The cleanup proposal built from it.
     pub plan: CleanupPlan,
+    /// The rows of the Largest view's directory list, ranked once here because
+    /// ranking sorts every directory and the view is redrawn on every repaint.
+    pub largest_directories: Vec<(NodeId, u64)>,
     /// Well-known locations, used to abbreviate paths for display.
     pub known: KnownPaths,
     /// The recorded series for this folder, ending with this scan unless it
@@ -258,9 +261,11 @@ impl App {
                 .map(|scan| {
                     let plan = CleanupPlan::from_scan(&scan);
                     let growth = record_history(&scan);
+                    let largest_directories = scan.largest_directories(60);
                     Bundle {
                         scan,
                         plan,
+                        largest_directories,
                         known,
                         growth,
                     }
