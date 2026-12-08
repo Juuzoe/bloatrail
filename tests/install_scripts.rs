@@ -118,7 +118,9 @@ fn install_ps1_expects_provenance_from_0_5_0_on() {
         }
     }
     if !ran {
-        assert!(!cfg!(windows), "PowerShell is not installed");
+        if cfg!(windows) {
+            panic!("PowerShell is not installed");
+        }
         println!("PowerShell is not installed; skipped");
     }
 }
