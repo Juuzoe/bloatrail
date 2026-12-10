@@ -7,7 +7,7 @@
 
 use eframe::egui;
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::Arc;
 
@@ -24,6 +24,7 @@ use bloatrail::scanner::tree::NodeId;
 use bloatrail::scanner::{self, CancelToken, ScanOptions, ScanResult};
 
 use crate::largest::{drop_removed_files, Removed};
+use crate::launch::{self, Action};
 
 /// Rows in the Largest view's directory list.
 const LARGEST_DIRECTORIES: usize = 60;
@@ -76,6 +77,7 @@ enum Msg {
     ScanFinished(Box<Result<Bundle, String>>),
     CleanFinished(Box<ExecutionReport>),
     WorkerDied(&'static str),
+    LaunchFailed(String),
 }
 
 /// Sends [`Msg::WorkerDied`] if a worker unwinds before its normal send.
@@ -393,6 +395,35 @@ impl App {
         });
     }
 
+    /// Open `path`, or show it in the file manager. A failure is reported in
+    /// the status bar.
+    pub fn launch(&mut self, ctx: &egui::Context, action: Action, path: &Path) {
+        let verb = match action {
+            Action::Open => "open",
+            Action::Reveal => "show",
+        };
+        let failure = format!("could not {verb} `{}`", path.display());
+        self.error = None;
+        match launch::command(action, path).and_then(|mut command| command.spawn()) {
+            Ok(mut child) => {
+                let tx = self.tx.clone();
+                let repaint = ctx.clone();
+                // Waiting also reaps the process. Explorer exits with 1 when it
+                // succeeds, so its status says nothing.
+                std::thread::spawn(move || match child.wait() {
+                    Ok(status) if !cfg!(windows) && !status.success() => {
+                        let _ = tx.send(Msg::LaunchFailed(format!("{failure}: {status}")));
+                        repaint.request_repaint();
+                    }
+                    _ => {}
+                });
+            }
+            Err(error) => self.error = Some(format!("{failure}: {error}")),
+        }
+        // The status bar is drawn before the view that was clicked.
+        ctx.request_repaint();
+    }
+
     /// Drain worker messages. Called once per frame.
     pub fn poll(&mut self) {
         while let Ok(message) = self.rx.try_recv() {
@@ -434,6 +465,7 @@ impl App {
                     }
                     self.last_report = Some(*report);
                 }
+                Msg::LaunchFailed(message) => self.error = Some(message),
                 Msg::WorkerDied(what) => {
                     self.error = Some(format!("the {what} worker stopped unexpectedly"));
                     self.cleaning = false;

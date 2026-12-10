@@ -29,6 +29,12 @@ Notable changes to Bloatrail. Versions follow [semantic versioning](https://semv
   every location in every selected group, in a list that scrolls.
 - On macOS, the desktop app's cleanup button, report and confirmation say Trash.
 
+### Desktop app
+
+- Each file in the Largest files view has a menu to open it or show it in the
+  file manager.
+- A path that cannot be opened or shown is reported in the status bar.
+
 ### The desktop app moves to eframe 0.37
 
 - The two `quick-xml` advisories that `.cargo/audit.toml` acknowledged
