@@ -13,8 +13,9 @@ use std::sync::Arc;
 
 use bloatrail::analysis::Classifier;
 use bloatrail::analysis::CleanupSafety;
-use bloatrail::cleanup::executor::{ExecutionOptions, ExecutionReport, Executor};
+use bloatrail::cleanup::executor::{withhold_excluded, ExecutionOptions, ExecutionReport, Executor};
 use bloatrail::cleanup::planner::{CleanupGroup, CleanupPlan};
+use bloatrail::config::{self, Overrides, Settings};
 use bloatrail::history::{self, Growth, Snapshot};
 use bloatrail::pattern::ExcludeSet;
 use bloatrail::platform::KnownPaths;
@@ -58,6 +59,9 @@ pub struct Bundle {
     /// The recorded series for this folder, ending with this scan unless it
     /// was stopped early. `None` when nothing has been recorded at all.
     pub growth: Option<Growth>,
+    /// The configuration the scan ran under. Removals reuse it, so they
+    /// honour the same exclusions and hidden-directory policy as the scan.
+    pub settings: Settings,
 }
 
 /// Messages from worker threads.
@@ -225,6 +229,16 @@ impl App {
             self.error = Some(format!("`{trimmed}` is not a folder that exists."));
             return;
         }
+        // Read on every scan, so an edit to config.toml applies without a
+        // restart. A malformed file stops the scan, as it stops the CLI:
+        // scanning without its exclusions could offer what it protects.
+        let settings = match config::load(None, &Overrides::default()) {
+            Ok(settings) => settings,
+            Err(error) => {
+                self.error = Some(error.to_string());
+                return;
+            }
+        };
 
         self.error = None;
         self.selected_node = None;
@@ -253,14 +267,15 @@ impl App {
             };
             let options = ScanOptions {
                 cancel,
-                ..ScanOptions::new(root)
+                ..settings.scan_options(root)
             };
             let classifier = Classifier::with_default_detectors();
             let known = KnownPaths::discover();
             let result = scanner::scan_with_progress(&options, &classifier, &known, counters)
                 .map(|scan| {
-                    let plan = CleanupPlan::from_scan(&scan);
-                    let growth = record_history(&scan);
+                    let plan = CleanupPlan::from_scan_with(&scan, settings.stale_days)
+                        .without_excluded(&options.excludes);
+                    let growth = record_history(&scan, settings.stale_days);
                     let largest_directories = scan.largest_directories(60);
                     Bundle {
                         scan,
@@ -268,6 +283,7 @@ impl App {
                         largest_directories,
                         known,
                         growth,
+                        settings,
                     }
                 })
                 .map_err(|error| error.to_string());
@@ -319,6 +335,8 @@ impl App {
 
         let bundle = Arc::clone(bundle);
         let root = bundle.plan.root.clone();
+        let excludes = ExcludeSet::new(&bundle.settings.exclude);
+        let include_hidden = bundle.settings.include_hidden;
         let groups: Vec<CleanupGroup> = self.selection(&bundle.plan).into_iter().cloned().collect();
         if groups.is_empty() {
             return;
@@ -342,6 +360,7 @@ impl App {
             };
             let classifier = Classifier::with_default_detectors();
             let known = KnownPaths::discover();
+            let (groups, refused) = withhold_excluded(groups, &excludes);
             let executor = Executor::new(
                 &root,
                 &known,
@@ -350,15 +369,16 @@ impl App {
                     dry_run,
                     permanent: false,
                     limit,
-                    excludes: ExcludeSet::default(),
-                    // The app scans with `ScanOptions::new`, which does not
-                    // traverse hidden directories, and offers no toggle for
-                    // it. An age-limited sweep must use the same policy or it
-                    // would delete storage the scan never counted or showed.
-                    include_hidden: false,
+                    // The scan's own exclusions and hidden-directory policy.
+                    // An age-limited sweep re-walks its folder, and without
+                    // these it would delete storage the scan never counted
+                    // or showed.
+                    excludes,
+                    include_hidden,
                 },
             );
-            let report = executor.run(groups.iter());
+            let mut report = executor.run(groups.iter());
+            report.failures.extend(refused);
             notice.disarm();
             let _ = tx.send(Msg::CleanFinished(Box::new(report)));
             repaint.request_repaint();
@@ -426,19 +446,22 @@ impl App {
 /// Record a finished scan and read back the series it joins.
 ///
 /// Runs on the scan worker, so the history files are read and written off the
-/// UI thread. The snapshot is built by the same library function the CLI
-/// records through, with the default stale-days threshold the app's scans
-/// run with. Recording is best-effort, as in `bloatrail scan`: a read-only
-/// data directory costs the history, never the scan.
+/// UI thread. The scan ran with options built from the configuration the same
+/// way the CLI builds them, so its coverage matches the CLI's and both extend
+/// one growth window. The snapshot is built by the same library function the
+/// CLI records through, with the configured `stale_days` the scan ran with,
+/// and [`history::save`] applies the same retention. Recording is
+/// best-effort, as in `bloatrail scan`: a read-only data directory costs the
+/// history, never the scan.
 ///
 /// A scan stopped early is not recorded — its partial totals would read as
 /// shrinkage against the last full scan — so the series is then the record as
 /// it stood. Otherwise the series ends with this scan whether or not the save
 /// succeeded, the way `bloatrail growth` ends with its fresh scan.
-fn record_history(scan: &ScanResult) -> Option<Growth> {
+fn record_history(scan: &ScanResult, stale_days: u32) -> Option<Growth> {
     let mut snapshots = history::load_all(&scan.root).unwrap_or_default();
     if !scan.cancelled {
-        let snapshot = Snapshot::capture(scan, scanner::DEFAULT_STALE_DAYS);
+        let snapshot = Snapshot::capture(scan, stale_days);
         let _ = history::save(&snapshot);
         snapshots.push(snapshot);
     }

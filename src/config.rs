@@ -194,6 +194,29 @@ impl Settings {
         }
         self
     }
+
+    /// Scan options for `root` under these settings.
+    ///
+    /// The CLI and the desktop app both build their scans here, so a scan's
+    /// coverage, and with it the growth window it joins, does not depend on
+    /// which of them ran it. Progress drawing and cancellation are left at
+    /// their defaults for the caller to set.
+    #[must_use]
+    pub fn scan_options(&self, root: PathBuf) -> crate::scanner::ScanOptions {
+        crate::scanner::ScanOptions {
+            root,
+            max_depth: None,
+            excludes: crate::pattern::ExcludeSet::new(&self.exclude),
+            include_hidden: self.include_hidden,
+            follow_symlinks: self.follow_symlinks,
+            same_filesystem: self.same_filesystem,
+            threads: self.threads,
+            top_files: crate::scanner::DEFAULT_TOP_FILES.max(self.top * 4),
+            stale_days: self.stale_days,
+            show_progress: false,
+            cancel: crate::scanner::CancelToken::new(),
+        }
+    }
 }
 
 /// Load configuration.
@@ -386,6 +409,31 @@ mod tests {
             .expect("apply")
             .apply_overrides(&overrides);
         assert_eq!(settings.exclude, vec!["a".to_string(), "b".to_string()]);
+    }
+
+    #[test]
+    fn scan_options_carry_the_configured_values() {
+        let file: ConfigFile = toml::from_str(
+            r#"
+            exclude = ["~/VMs", "*.iso"]
+            include_hidden = true
+            stale_days = 14
+            "#,
+        )
+        .expect("valid toml");
+        let settings = Settings::default()
+            .apply_file(file, Path::new("/tmp/config.toml"))
+            .expect("apply");
+        let options = settings.scan_options(PathBuf::from("/scan"));
+        assert_eq!(options.stale_days, 14);
+        assert!(options.include_hidden);
+        let mut patterns: Vec<&str> = options.excludes.iter().collect();
+        patterns.sort_unstable();
+        assert_eq!(patterns, vec!["*.iso", "~/VMs"]);
+
+        let defaults = Settings::default().scan_options(PathBuf::from("/scan"));
+        assert_eq!(defaults.stale_days, crate::scanner::DEFAULT_STALE_DAYS);
+        assert!(defaults.excludes.is_empty());
     }
 
     #[test]

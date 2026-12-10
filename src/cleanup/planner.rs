@@ -134,17 +134,7 @@ impl CleanupPlan {
                 .then(a.title.cmp(&b.title))
         });
 
-        let mut next_index = 1usize;
-        for group in &mut groups {
-            let selectable = !group.external
-                && group.safety.is_deletable()
-                && !group.targets.is_empty()
-                && group.bytes > 0;
-            if selectable {
-                group.index = Some(next_index);
-                next_index += 1;
-            }
-        }
+        number_groups(&mut groups);
 
         CleanupPlan {
             root: scan.root.clone(),
@@ -152,6 +142,28 @@ impl CleanupPlan {
             protected: protected_summary(scan),
             sparse_files,
         }
+    }
+
+    /// Drop every target that is excluded or lies beneath an excluded
+    /// directory, along with any group left empty.
+    ///
+    /// A scan run with the same exclusions never produces such a target; this
+    /// holds even when the scan root itself sits inside an excluded directory.
+    #[must_use]
+    pub fn without_excluded(mut self, excludes: &crate::pattern::ExcludeSet) -> Self {
+        if excludes.is_empty() {
+            return self;
+        }
+        for group in &mut self.groups {
+            group.targets.retain(|target| !excludes.covers(&target.path));
+            group.bytes = group.targets.iter().map(|target| target.bytes).sum();
+        }
+        self.groups.retain(|group| !group.targets.is_empty());
+        for group in &mut self.groups {
+            group.index = None;
+        }
+        number_groups(&mut self.groups);
+        self
     }
 
     /// Build a plan using the scanner's default age threshold.
@@ -204,6 +216,21 @@ impl CleanupPlan {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.groups.iter().all(|g| !g.is_selectable())
+    }
+}
+
+/// Give every selectable group its 1-based selection number, in plan order.
+fn number_groups(groups: &mut [CleanupGroup]) {
+    let mut next_index = 1usize;
+    for group in groups {
+        let selectable = !group.external
+            && group.safety.is_deletable()
+            && !group.targets.is_empty()
+            && group.bytes > 0;
+        if selectable {
+            group.index = Some(next_index);
+            next_index += 1;
+        }
     }
 }
 
@@ -609,6 +636,51 @@ mod tests {
         let group = groups.into_values().next().unwrap().finish();
         assert!(group.external);
         assert_eq!(group.targets[0].kind, TargetKind::External);
+    }
+
+    #[test]
+    fn excluded_targets_are_dropped_and_the_rest_renumbered() {
+        let safe = |reason| {
+            detection(
+                Category::BuildArtifact,
+                CleanupSafety::Safe,
+                reason,
+                Reclaim::All,
+            )
+        };
+        let tree = tree_with(vec![
+            node("", None, vec![1, 2, 3], 700, 0, None),
+            node("keep", Some(0), vec![], 400, 0, Some(safe("Kept artifacts"))),
+            node("other", Some(0), vec![], 200, 0, Some(safe("Other artifacts"))),
+            node("third", Some(0), vec![], 100, 0, Some(safe("Third artifacts"))),
+        ]);
+        let mut groups = BTreeMap::new();
+        collect_targets(&tree, 90, &mut groups);
+        let mut groups: Vec<CleanupGroup> =
+            groups.into_values().map(GroupAccumulator::finish).collect();
+        groups.sort_by(|a, b| b.bytes.cmp(&a.bytes));
+        number_groups(&mut groups);
+        let plan = CleanupPlan {
+            root: PathBuf::from("/scan"),
+            groups,
+            protected: Vec::new(),
+            sparse_files: 0,
+        };
+        assert_eq!(plan.groups[0].index, Some(1));
+
+        let plan = plan.without_excluded(&crate::pattern::ExcludeSet::new(["keep"]));
+        assert_eq!(plan.groups.len(), 2);
+        assert!(plan
+            .groups
+            .iter()
+            .flat_map(|g| &g.targets)
+            .all(|t| !t.path.ends_with("keep")));
+        assert_eq!(plan.groups[0].index, Some(1));
+        assert_eq!(plan.groups[1].index, Some(2));
+        assert_eq!(plan.recoverable(), ByteSize(300));
+
+        let everything = plan.without_excluded(&crate::pattern::ExcludeSet::new(["/scan"]));
+        assert!(everything.groups.is_empty(), "the root itself is excluded");
     }
 
     #[test]
