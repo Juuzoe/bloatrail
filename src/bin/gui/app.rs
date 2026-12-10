@@ -23,6 +23,11 @@ use bloatrail::scanner::progress::Counters;
 use bloatrail::scanner::tree::NodeId;
 use bloatrail::scanner::{self, CancelToken, ScanOptions, ScanResult};
 
+use crate::largest::{drop_removed_files, Removed};
+
+/// Rows in the Largest view's directory list.
+const LARGEST_DIRECTORIES: usize = 60;
+
 /// Which main view is showing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum View {
@@ -54,6 +59,8 @@ pub struct Bundle {
     /// The rows of the Largest view's directory list, ranked once here because
     /// ranking sorts every directory and the view is redrawn on every repaint.
     pub largest_directories: Vec<(NodeId, u64)>,
+    /// What removals since the scan have taken, for re-ranking that list.
+    pub removed: Removed,
     /// Well-known locations, used to abbreviate paths for display.
     pub known: KnownPaths,
     /// The recorded series for this folder, ending with this scan unless it
@@ -276,11 +283,12 @@ impl App {
                     let plan = CleanupPlan::from_scan_with(&scan, settings.stale_days)
                         .without_excluded(&options.excludes);
                     let growth = record_history(&scan, settings.stale_days);
-                    let largest_directories = scan.largest_directories(60);
+                    let largest_directories = scan.largest_directories(LARGEST_DIRECTORIES);
                     Bundle {
                         scan,
                         plan,
                         largest_directories,
+                        removed: Removed::default(),
                         known,
                         growth,
                         settings,
@@ -416,12 +424,15 @@ impl App {
                 Msg::CleanFinished(report) => {
                     self.cleaning = false;
                     let was_real = !report.dry_run;
-                    self.last_report = Some(*report);
                     if was_real {
                         // The disk changed; the old plan and selection no
                         // longer describe it.
                         self.selected_groups.clear();
+                        if !report.removed.is_empty() {
+                            self.update_largest(&report);
+                        }
                     }
+                    self.last_report = Some(*report);
                 }
                 Msg::WorkerDied(what) => {
                     self.error = Some(format!("the {what} worker stopped unexpectedly"));
@@ -439,6 +450,22 @@ impl App {
                     };
                 }
             }
+        }
+    }
+
+    /// Take what a real removal moved to the trash out of the Largest view.
+    fn update_largest(&mut self, report: &ExecutionReport) {
+        let Phase::Ready(bundle) = &mut self.phase else {
+            return;
+        };
+        // `poll` runs at the top of the frame, before the views take their
+        // handle, and the removal worker holds none, so this is the only one.
+        if let Some(bundle) = Arc::get_mut(bundle) {
+            drop_removed_files(&mut bundle.scan.largest_files, &report.removed);
+            bundle.removed.record(&bundle.scan.tree, &report.removed);
+            bundle.largest_directories = bundle
+                .removed
+                .largest_directories(&bundle.scan.tree, LARGEST_DIRECTORIES);
         }
     }
 }
