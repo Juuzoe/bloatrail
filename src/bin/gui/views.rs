@@ -456,7 +456,14 @@ fn draw_node(app: &mut App, bundle: &Arc<Bundle>, ui: &mut egui::Ui, id: NodeId,
                 let toggle = egui::Button::new(mono(symbol))
                     .min_size(egui::vec2(18.0, 18.0))
                     .frame(false);
-                if ui.add(toggle).clicked() {
+                // The symbol alone does not tell a screen reader which folder.
+                let action = if open { "Collapse" } else { "Expand" };
+                let folder = bundle.known.display(&tree.path_of(id));
+                if ui
+                    .add(toggle)
+                    .accessible_name(format!("{action} {folder}"))
+                    .clicked()
+                {
                     if open {
                         app.expanded.remove(&id);
                     } else {
@@ -756,10 +763,18 @@ fn group_row(app: &mut App, bundle: &Arc<Bundle>, index: usize, ui: &mut egui::U
         |ui| {
             if group.is_selectable() {
                 let mut checked = app.selected_groups.contains(&index);
+                // The checkbox has no text of its own, so a screen reader is
+                // told here what it selects.
+                let item = match group.targets.as_slice() {
+                    [] => group.title.clone(),
+                    [target] => format!("{}, {}", group.title, bundle.known.display(&target.path)),
+                    targets => format!("{}, {} locations", group.title, targets.len()),
+                };
                 // Frozen while a removal runs: the running job took a snapshot,
                 // so edits here would neither affect it nor survive it.
                 if ui
                     .add_enabled(!app.cleaning, egui::Checkbox::new(&mut checked, ""))
+                    .accessible_name(format!("Select {item}"))
                     .changed()
                 {
                     if checked {
