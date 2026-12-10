@@ -13,7 +13,9 @@ use std::sync::Arc;
 
 use bloatrail::analysis::Classifier;
 use bloatrail::analysis::CleanupSafety;
-use bloatrail::cleanup::executor::{withhold_excluded, ExecutionOptions, ExecutionReport, Executor};
+use bloatrail::cleanup::executor::{
+    withhold_excluded, ExecutionOptions, ExecutionReport, Executor,
+};
 use bloatrail::cleanup::planner::{CleanupGroup, CleanupPlan};
 use bloatrail::config::{self, Overrides, Settings};
 use bloatrail::history::{self, Growth, Snapshot};

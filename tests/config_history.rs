@@ -48,10 +48,8 @@ fn the_app_and_the_cli_extend_one_growth_window_under_a_config_file() {
     history::save(&Snapshot::capture(&scan, settings.stale_days)).expect("save");
 
     // Scanning without the config, as the app used to, counts something else.
-    let unconfigured = scanner::coverage_stamp(
-        &ScanOptions::new(fixture.path()),
-        &KnownPaths::discover(),
-    );
+    let unconfigured =
+        scanner::coverage_stamp(&ScanOptions::new(fixture.path()), &KnownPaths::discover());
     assert_ne!(unconfigured, scan.coverage);
 
     // Then the CLI, which reads the same config file.

@@ -155,7 +155,9 @@ impl CleanupPlan {
             return self;
         }
         for group in &mut self.groups {
-            group.targets.retain(|target| !excludes.covers(&target.path));
+            group
+                .targets
+                .retain(|target| !excludes.covers(&target.path));
             group.bytes = group.targets.iter().map(|target| target.bytes).sum();
         }
         self.groups.retain(|group| !group.targets.is_empty());
@@ -650,15 +652,36 @@ mod tests {
         };
         let tree = tree_with(vec![
             node("", None, vec![1, 2, 3], 700, 0, None),
-            node("keep", Some(0), vec![], 400, 0, Some(safe("Kept artifacts"))),
-            node("other", Some(0), vec![], 200, 0, Some(safe("Other artifacts"))),
-            node("third", Some(0), vec![], 100, 0, Some(safe("Third artifacts"))),
+            node(
+                "keep",
+                Some(0),
+                vec![],
+                400,
+                0,
+                Some(safe("Kept artifacts")),
+            ),
+            node(
+                "other",
+                Some(0),
+                vec![],
+                200,
+                0,
+                Some(safe("Other artifacts")),
+            ),
+            node(
+                "third",
+                Some(0),
+                vec![],
+                100,
+                0,
+                Some(safe("Third artifacts")),
+            ),
         ]);
         let mut groups = BTreeMap::new();
         collect_targets(&tree, 90, &mut groups);
         let mut groups: Vec<CleanupGroup> =
             groups.into_values().map(GroupAccumulator::finish).collect();
-        groups.sort_by(|a, b| b.bytes.cmp(&a.bytes));
+        groups.sort_by_key(|group| std::cmp::Reverse(group.bytes));
         number_groups(&mut groups);
         let plan = CleanupPlan {
             root: PathBuf::from("/scan"),
