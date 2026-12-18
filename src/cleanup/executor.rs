@@ -348,6 +348,57 @@ impl<'a> Executor<'a> {
     }
 }
 
+/// Take out every target whose removal would reach an excluded path.
+///
+/// That is a target that is excluded itself, lies beneath an excluded
+/// directory, or is a directory removed whole with an excluded entry inside
+/// it. Each one comes back as a refusal naming the reason; groups left with no
+/// targets are dropped. Age-limited targets are only checked for the first
+/// two, because [`Executor`] already skips excluded entries while sweeping.
+#[must_use]
+pub fn withhold_excluded(
+    groups: Vec<CleanupGroup>,
+    excludes: &ExcludeSet,
+) -> (Vec<CleanupGroup>, Vec<Failure>) {
+    if excludes.is_empty() {
+        return (groups, Vec::new());
+    }
+    let mut refused = Vec::new();
+    let mut kept = Vec::with_capacity(groups.len());
+    for mut group in groups {
+        group.targets.retain(|target| {
+            let reason = if excludes.covers(&target.path) {
+                Some("it is excluded in the configuration".to_string())
+            } else if target.kind == TargetKind::Directory {
+                excludes.excluded_within(&target.path).map(|inside| {
+                    format!(
+                        "it contains `{}`, which is excluded in the configuration",
+                        inside.display()
+                    )
+                })
+            } else {
+                None
+            };
+            match reason {
+                Some(reason) => {
+                    refused.push(Failure {
+                        path: target.path.clone(),
+                        reason,
+                        refused: true,
+                    });
+                    false
+                }
+                None => true,
+            }
+        });
+        if !group.targets.is_empty() {
+            group.bytes = group.targets.iter().map(|target| target.bytes).sum();
+            kept.push(group);
+        }
+    }
+    (kept, refused)
+}
+
 /// What an age-limited sweep did, and what it deliberately did not do.
 #[derive(Debug, Default)]
 struct AgedSweep {
@@ -402,6 +453,64 @@ mod tests {
             bytes: 2048,
             external: false,
         }
+    }
+
+    #[test]
+    fn excluded_paths_survive_removal_of_the_folder_holding_them() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let target = cargo_project(root);
+        std::fs::create_dir_all(target.join("debug/keep")).unwrap();
+        std::fs::write(target.join("debug/keep/notes.txt"), b"mine").unwrap();
+        let other = root.join("other");
+        let other_target = cargo_project(&other);
+
+        let excludes = ExcludeSet::new(["keep"]);
+        let (groups, refused) = withhold_excluded(
+            vec![group_for(target.clone()), group_for(other_target.clone())],
+            &excludes,
+        );
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].targets[0].path, other_target);
+        assert_eq!(refused.len(), 1);
+        assert_eq!(refused[0].path, target);
+        assert!(refused[0].refused);
+        assert!(refused[0].reason.contains("keep"), "{}", refused[0].reason);
+
+        let known = KnownPaths::empty();
+        let classifier = Classifier::with_default_detectors();
+        let executor = Executor::new(
+            root,
+            &known,
+            &classifier,
+            ExecutionOptions {
+                dry_run: false,
+                permanent: true,
+                limit: CleanupSafety::Safe,
+                excludes,
+                include_hidden: false,
+            },
+        );
+        let report = executor.run(groups.iter());
+        assert_eq!(report.removed.len(), 1);
+        assert!(!other_target.exists(), "the unrelated folder is removed");
+        assert!(target.join("debug/keep/notes.txt").exists());
+    }
+
+    #[test]
+    fn a_target_that_is_itself_excluded_is_withheld() {
+        let temp = tempfile::tempdir().unwrap();
+        let target = cargo_project(temp.path());
+        let (groups, refused) = withhold_excluded(
+            vec![group_for(target.clone())],
+            &ExcludeSet::new(["target"]),
+        );
+        assert!(groups.is_empty());
+        assert_eq!(refused[0].path, target);
+
+        let (groups, refused) = withhold_excluded(vec![group_for(target)], &ExcludeSet::default());
+        assert_eq!(groups.len(), 1);
+        assert!(refused.is_empty());
     }
 
     #[test]

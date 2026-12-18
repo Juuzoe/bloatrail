@@ -379,7 +379,8 @@ CLI, behind a flag you have to type.
 ### Find the individual files
 
 Each row carries its category and its age, because the age answers the question
-the size raises: is this still in use?
+the size raises: is this still in use? The **…** button on a row opens the file
+or shows it in the file manager.
 
 ![The Largest files view, a ranked table of file paths with sizes, categories and modification ages](https://raw.githubusercontent.com/Juuzoe/bloatrail/main/docs/screenshots/largest.png)
 

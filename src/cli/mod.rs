@@ -25,7 +25,6 @@ use clap::{Args, Parser, Subcommand};
 use crate::analysis::Classifier;
 use crate::config::{Overrides, Settings};
 use crate::output::{ColorMode, Theme};
-use crate::pattern::ExcludeSet;
 use crate::platform::KnownPaths;
 use crate::scanner::{ScanOptions, ScanResult};
 use crate::units::ByteSize;
@@ -251,17 +250,9 @@ impl Context {
     #[must_use]
     pub fn scan_options(&self, root: PathBuf) -> ScanOptions {
         ScanOptions {
-            root,
-            max_depth: None,
-            excludes: ExcludeSet::new(&self.settings.exclude),
-            include_hidden: self.settings.include_hidden,
-            follow_symlinks: self.settings.follow_symlinks,
-            same_filesystem: self.settings.same_filesystem,
-            threads: self.settings.threads,
-            top_files: crate::scanner::DEFAULT_TOP_FILES.max(self.settings.top * 4),
-            stale_days: self.settings.stale_days,
             show_progress: self.progress,
             cancel: self.cancel.clone(),
+            ..self.settings.scan_options(root)
         }
     }
 

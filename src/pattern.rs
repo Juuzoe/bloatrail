@@ -278,11 +278,88 @@ impl ExcludeSet {
             .chain(self.paths.iter())
             .map(Pattern::as_str)
     }
+
+    /// Whether `path` or any directory above it is excluded.
+    ///
+    /// The scanner never descends into an excluded directory, so everything
+    /// beneath one is as much off limits as the directory itself.
+    #[must_use]
+    pub fn covers(&self, path: &Path) -> bool {
+        if self.is_empty() {
+            return false;
+        }
+        path.ancestors().any(|candidate| {
+            candidate
+                .file_name()
+                .is_some_and(|name| self.excludes(candidate, &name.to_string_lossy()))
+        })
+    }
+
+    /// The first excluded entry found beneath `dir`, if any.
+    ///
+    /// Removing a directory removes everything in it, so a directory holding
+    /// an excluded entry cannot be removed whole without removing that entry
+    /// too. Links and junctions are not followed: removal does not follow them
+    /// either, so nothing behind one is at stake.
+    #[must_use]
+    pub fn excluded_within(&self, dir: &Path) -> Option<PathBuf> {
+        if self.is_empty() {
+            return None;
+        }
+        let mut stack = vec![dir.to_path_buf()];
+        while let Some(current) = stack.pop() {
+            let Ok(entries) = std::fs::read_dir(&current) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if self.excludes(&path, &entry.file_name().to_string_lossy()) {
+                    return Some(path);
+                }
+                let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                    continue;
+                };
+                if meta.is_dir()
+                    && !meta.file_type().is_symlink()
+                    && !crate::platform::is_reparse_point(&meta)
+                {
+                    stack.push(path);
+                }
+            }
+        }
+        None
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn covers_reaches_everything_beneath_an_excluded_directory() {
+        let set = ExcludeSet::new(["keep", "/mnt/archive"]);
+        assert!(set.covers(Path::new("/a/keep")));
+        assert!(set.covers(Path::new("/a/keep/target/debug")));
+        assert!(set.covers(Path::new("/mnt/archive/old/node_modules")));
+        assert!(!set.covers(Path::new("/a/project/target")));
+        assert!(!ExcludeSet::default().covers(Path::new("/a/keep")));
+    }
+
+    #[test]
+    fn excluded_within_finds_a_nested_excluded_entry() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let target = dir.path().join("node_modules");
+        std::fs::create_dir_all(target.join("pkg/vendored")).expect("mkdir");
+        std::fs::write(target.join("pkg/index.js"), b"x").expect("write");
+
+        let set = ExcludeSet::new(["vendored"]);
+        assert_eq!(
+            set.excluded_within(&target),
+            Some(target.join("pkg").join("vendored"))
+        );
+        assert_eq!(ExcludeSet::new(["*.iso"]).excluded_within(&target), None);
+        assert_eq!(ExcludeSet::default().excluded_within(&target), None);
+    }
 
     #[test]
     fn name_patterns_match_any_component() {
