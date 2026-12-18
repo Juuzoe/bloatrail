@@ -34,9 +34,15 @@ Notable changes to Bloatrail. Versions follow [semantic versioning](https://semv
 
 ### Desktop app
 
+- The app now reads `config.toml`, as the CLI does. Excluded paths stay out of
+  its scans and removals, and a folder holding an excluded entry is refused.
+  `stale_days` applies too.
 - Each file in the Largest files view has a menu to open it or show it in the
   file manager.
 - A path that cannot be opened or shown is reported in the status bar.
+- After a removal, the Largest view drops the removed files and folders and
+  updates the sizes above them.
+- Screen readers hear a name for each cleanup checkbox and tree toggle.
 
 ### The desktop app moves to eframe 0.37
 
