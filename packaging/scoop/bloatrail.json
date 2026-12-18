@@ -1,18 +1,18 @@
 {
-    "version": "0.4.0",
+    "version": "0.5.0",
     "description": "Developer-aware disk analyser: finds what is taking up space and what is safe to delete",
     "homepage": "https://github.com/Juuzoe/bloatrail",
     "license": "MIT",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/Juuzoe/bloatrail/releases/download/v0.4.0/bloatrail-v0.4.0-x86_64-pc-windows-msvc.zip",
-            "hash": "0ce9924d1e5df3da54989e0ffbc74e89b6213e0d96c6c44e101d79ca29a2c7c8",
-            "extract_dir": "bloatrail-v0.4.0-x86_64-pc-windows-msvc"
+            "url": "https://github.com/Juuzoe/bloatrail/releases/download/v0.5.0/bloatrail-v0.5.0-x86_64-pc-windows-msvc.zip",
+            "hash": "5c1bc08383e1ce27b69b911d6ff9950f879af9cd71ae5a290d76778a20aa1a23",
+            "extract_dir": "bloatrail-v0.5.0-x86_64-pc-windows-msvc"
         },
         "arm64": {
-            "url": "https://github.com/Juuzoe/bloatrail/releases/download/v0.4.0/bloatrail-v0.4.0-aarch64-pc-windows-msvc.zip",
-            "hash": "0967659f6de2db4ced9783b64fcfcb22e5f2008a93c371242fee3976ce088a67",
-            "extract_dir": "bloatrail-v0.4.0-aarch64-pc-windows-msvc"
+            "url": "https://github.com/Juuzoe/bloatrail/releases/download/v0.5.0/bloatrail-v0.5.0-aarch64-pc-windows-msvc.zip",
+            "hash": "c3db10c8a5350f39178eafc3c2c6783aaf914a8be578cf1d1291ee70661093eb",
+            "extract_dir": "bloatrail-v0.5.0-aarch64-pc-windows-msvc"
         }
     },
     "bin": [
