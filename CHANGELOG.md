@@ -88,6 +88,8 @@ Notable changes to Bloatrail. Versions follow [semantic versioning](https://semv
 - `url`, among the desktop app's dependencies, moves from 2.5.8 to 2.5.9, which
   fixes RUSTSEC-2026-0592: `Url::origin()` could overflow the stack on nested
   `blob:` URLs. `form_urlencoded` moves to 1.2.3 with it.
+- `serde_json` moves from 1.0.151 to 1.0.157, which fixes RUSTSEC-2026-0649,
+  RUSTSEC-2026-0650 and RUSTSEC-2026-0659.
 
 ## 0.4.0
 
