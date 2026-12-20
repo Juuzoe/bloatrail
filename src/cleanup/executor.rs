@@ -1,10 +1,10 @@
 //! Executing an approved cleanup selection.
 //!
 //! The executor is structured so that a dry run is not a *policy* but a
-//! *structure*: every mutating call funnels through one private `remove`
-//! method whose first statement returns when [`ExecutionOptions::dry_run`] is
-//! set, and the integration tests assert that every file survives a dry run of
-//! a plan that would otherwise delete them.
+//! *structure*: every mutating call sits in one of two private methods,
+//! `remove` and `remove_batch`, which both return before it when
+//! [`ExecutionOptions::dry_run`] is set, and the integration tests assert that
+//! every file survives a dry run of a plan that would otherwise delete them.
 //!
 //! Removal defaults to the platform trash. Permanent deletion exists but has to
 //! be asked for by name.
@@ -20,6 +20,12 @@ use crate::error::{Error, Result};
 use crate::pattern::ExcludeSet;
 use crate::platform::KnownPaths;
 use crate::scanner::CancelToken;
+
+/// Files an age-limited sweep moves to the trash in one call.
+///
+/// Each call has a fixed cost, on Windows a large one. A request to stop waits
+/// for the call in progress, so this also bounds how long that takes.
+const TRASH_BATCH: usize = 100;
 
 /// How a removal was performed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -244,8 +250,9 @@ impl<'a> Executor<'a> {
 
     /// Remove one path.
     ///
-    /// Every mutating call in Bloatrail funnels through this function, and the
-    /// dry-run check is its first statement.
+    /// Apart from the trash call in [`Executor::remove_batch`], every mutating
+    /// call in Bloatrail funnels through this function, and the dry-run check
+    /// is its first statement.
     fn remove(&self, path: &Path, bytes: u64) -> Result<Removal> {
         if self.options.dry_run {
             return Ok(Removal {
@@ -291,6 +298,28 @@ impl<'a> Executor<'a> {
         })
     }
 
+    /// Remove several files, moving them to the trash in one call. Each file
+    /// comes back with its own outcome.
+    fn remove_batch(&self, files: Vec<(PathBuf, u64)>) -> Vec<(PathBuf, Result<Removal>)> {
+        // A dry run and a permanent deletion gain nothing from batching, and
+        // `remove` already does both properly.
+        if self.options.dry_run || self.options.permanent || files.len() < 2 {
+            return files
+                .into_iter()
+                .map(|(path, bytes)| {
+                    let outcome = self.remove(&path, bytes);
+                    (path, outcome)
+                })
+                .collect();
+        }
+
+        trash_together(
+            files,
+            |paths| trash::delete_all(paths).map_err(|error| error.to_string()),
+            |path| trash::delete(path).map_err(|error| error.to_string()),
+        )
+    }
+
     /// Remove files older than `days` beneath `dir`, leaving the directory
     /// structure intact.
     ///
@@ -309,6 +338,8 @@ impl<'a> Executor<'a> {
 
         let mut sweep = AgedSweep::default();
         let mut stack = vec![dir.to_path_buf()];
+        // Old files waiting to be removed together.
+        let mut pending: Vec<(PathBuf, u64)> = Vec::new();
 
         while let Some(current) = stack.pop() {
             let Ok(entries) = std::fs::read_dir(&current) else {
@@ -372,18 +403,18 @@ impl<'a> Executor<'a> {
                     continue;
                 }
 
-                match self.remove(&entry.path(), meta.len()) {
-                    Ok(removal) => sweep.removed.push(removal),
-                    // One locked file must not abort the rest of the cleanup,
-                    // but a sweep that silently deleted nothing must not look
-                    // like a sweep that had nothing to delete.
-                    Err(error) => sweep.preserved.push(Failure {
-                        path: entry.path(),
-                        reason: error.to_string(),
-                        refused: false,
-                    }),
+                pending.push((entry.path(), meta.len()));
+                if pending.len() >= TRASH_BATCH {
+                    sweep.record(self.remove_batch(std::mem::take(&mut pending)));
                 }
             }
+        }
+
+        // A request to stop also covers what has not been handed over yet.
+        if !pending.is_empty() && self.cancel.is_cancelled() {
+            sweep.stopped = true;
+        } else {
+            sweep.record(self.remove_batch(pending));
         }
 
         Ok(sweep)
@@ -447,6 +478,76 @@ struct AgedSweep {
     removed: Vec<Removal>,
     preserved: Vec<Failure>,
     stopped: bool,
+}
+
+impl AgedSweep {
+    fn record(&mut self, outcomes: Vec<(PathBuf, Result<Removal>)>) {
+        for (path, outcome) in outcomes {
+            match outcome {
+                Ok(removal) => self.removed.push(removal),
+                // One locked file must not abort the rest of the cleanup, but
+                // a sweep that silently deleted nothing must not look like a
+                // sweep that had nothing to delete.
+                Err(error) => self.preserved.push(Failure {
+                    path,
+                    reason: error.to_string(),
+                    refused: false,
+                }),
+            }
+        }
+    }
+}
+
+/// Move `files` to the trash with one `delete_all`, then account for each.
+///
+/// A failed batch says neither which file stopped it nor how far it got, so
+/// each file is looked at: one that has gone was moved, and one still there is
+/// moved on its own, which yields its own reason if it fails again.
+fn trash_together(
+    files: Vec<(PathBuf, u64)>,
+    delete_all: impl FnOnce(&[&Path]) -> std::result::Result<(), String>,
+    delete: impl Fn(&Path) -> std::result::Result<(), String>,
+) -> Vec<(PathBuf, Result<Removal>)> {
+    let gone = |path: &Path| {
+        matches!(std::fs::symlink_metadata(path),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+    };
+    // A file that vanished since it was listed is left out of the batch, where
+    // it would later be taken for one the batch had moved.
+    let vanished: Vec<bool> = files.iter().map(|(path, _)| gone(path)).collect();
+    let batch: Vec<&Path> = files
+        .iter()
+        .zip(&vanished)
+        .filter(|(_, vanished)| !**vanished)
+        .map(|((path, _), _)| path.as_path())
+        .collect();
+    let all_moved = batch.is_empty() || delete_all(&batch).is_ok();
+
+    files
+        .into_iter()
+        .zip(vanished)
+        .map(|((path, bytes), vanished)| {
+            let moved = if vanished {
+                Err("it no longer exists".to_string())
+            } else if all_moved || gone(&path) {
+                Ok(())
+            } else {
+                delete(&path)
+            };
+            let outcome = match moved {
+                Ok(()) => Ok(Removal {
+                    path: path.clone(),
+                    bytes,
+                    method: RemovalMethod::Trash,
+                }),
+                Err(message) => Err(Error::Trash {
+                    path: path.clone(),
+                    message,
+                }),
+            };
+            (path, outcome)
+        })
+        .collect()
 }
 
 /// Whether a directory name is hidden, matching the scanner's rule.
@@ -800,6 +901,101 @@ mod tests {
         assert!(sweep.stopped);
         assert!(sweep.removed.is_empty());
         assert!(file.exists());
+    }
+
+    /// Stands in for the trash: deletes outright, and fails for `locked`.
+    fn discard(path: &Path) -> std::result::Result<(), String> {
+        if path.ends_with("locked") {
+            return Err("in use".to_string());
+        }
+        std::fs::remove_file(path).map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn a_failed_batch_still_reports_each_file() {
+        let temp = tempfile::tempdir().unwrap();
+        let files: Vec<(PathBuf, u64)> = ["first", "locked", "last", "vanished"]
+            .iter()
+            .map(|name| (temp.path().join(name), 1))
+            .collect();
+        for (path, _) in &files[..3] {
+            std::fs::write(path, b"x").unwrap();
+        }
+
+        let outcomes = trash_together(
+            files.clone(),
+            // Like the real call, it stops part way with one error for all.
+            |batch| batch.iter().try_for_each(|path| discard(path)),
+            discard,
+        );
+
+        let ok: Vec<bool> = outcomes.iter().map(|(_, o)| o.is_ok()).collect();
+        assert_eq!(ok, [true, false, true, false]);
+        for ((path, _), (planned, _)) in outcomes.iter().zip(&files) {
+            assert_eq!(path, planned, "outcomes keep the files' order");
+        }
+        let reason = |n: usize| outcomes[n].1.as_ref().unwrap_err().to_string();
+        assert!(reason(1).contains("in use"), "{}", reason(1));
+        assert!(reason(3).contains("no longer exists"), "{}", reason(3));
+        assert!(files[1].0.exists());
+    }
+
+    #[test]
+    fn a_batch_that_succeeds_is_not_retried() {
+        let temp = tempfile::tempdir().unwrap();
+        let files: Vec<(PathBuf, u64)> = ["a", "b"]
+            .iter()
+            .map(|name| (temp.path().join(name), 2))
+            .collect();
+        for (path, _) in &files {
+            std::fs::write(path, b"xx").unwrap();
+        }
+
+        let outcomes = trash_together(files, |_| Ok(()), |_| Err("not reached".to_string()));
+
+        assert!(outcomes.iter().all(|(_, outcome)| outcome.is_ok()));
+    }
+
+    #[test]
+    fn a_dry_run_batch_moves_nothing() {
+        let temp = tempfile::tempdir().unwrap();
+        let files: Vec<(PathBuf, u64)> = ["a", "b"]
+            .iter()
+            .map(|name| (temp.path().join(name), 1))
+            .collect();
+        for (path, _) in &files {
+            std::fs::write(path, b"x").unwrap();
+        }
+
+        let known = KnownPaths::empty();
+        let classifier = Classifier::with_default_detectors();
+        let executor = Executor::new(
+            temp.path(),
+            &known,
+            &classifier,
+            ExecutionOptions::dry_run(),
+        );
+        let outcomes = executor.remove_batch(files.clone());
+
+        assert_eq!(outcomes.len(), 2);
+        assert!(files.iter().all(|(path, _)| path.exists()));
+    }
+
+    #[test]
+    fn an_age_limited_sweep_removes_every_old_file_across_batches() {
+        let temp = tempfile::tempdir().unwrap();
+        let count = TRASH_BATCH * 2 + 5;
+        for n in 0..count {
+            std::fs::write(temp.path().join(format!("{n}.log")), b"x").unwrap();
+        }
+
+        let known = KnownPaths::empty();
+        let classifier = Classifier::with_default_detectors();
+        let executor = permanent_executor(temp.path(), &known, &classifier);
+        let sweep = executor.remove_aged_files(temp.path(), 0).unwrap();
+
+        assert_eq!(sweep.removed.len(), count);
+        assert_eq!(std::fs::read_dir(temp.path()).unwrap().count(), 0);
     }
 
     #[test]

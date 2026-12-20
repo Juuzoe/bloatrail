@@ -12,6 +12,9 @@ Notable changes to Bloatrail. Versions follow [semantic versioning](https://semv
 - Ctrl+C stops a `bloatrail clean` removal before its next item, and the
   desktop app has a Cancel button that does the same. What was already removed
   stays in the report, which says the run was stopped.
+- An age-limited cleanup moves old files to the Recycle Bin or Trash in batches,
+  which is faster for large folders. A file that fails to move is still listed
+  with its reason.
 
 ### Desktop app
 

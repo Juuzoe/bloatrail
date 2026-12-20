@@ -146,8 +146,9 @@ behaviour depends on real directory structure.
 Anything that touches [`src/cleanup/`](src/cleanup) needs proportionally more
 care and more tests. In particular:
 
-- The dry-run guarantee is structural. `Executor::remove` returns before any
-  mutating call when `dry_run` is set, and
+- The dry-run guarantee is structural. `Executor::remove` and
+  `Executor::remove_batch` return before any mutating call when `dry_run` is
+  set, and
   [`tests/cleanup_safety.rs`](tests/cleanup_safety.rs) asserts that every file
   survives. Do not add a mutating call anywhere that bypasses it.
 - Every check in `SafetyGuard::verify` exists because something could go wrong
