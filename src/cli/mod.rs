@@ -192,7 +192,7 @@ pub struct Context {
     pub json: bool,
     /// Whether live progress may be drawn.
     pub progress: bool,
-    /// Set by the Ctrl+C handler; scans check it and stop cleanly.
+    /// Set by the Ctrl+C handler; scans and removals check it and stop cleanly.
     pub cancel: crate::scanner::CancelToken,
 }
 
@@ -213,8 +213,8 @@ impl Context {
             ColorMode::Auto
         };
 
-        // First Ctrl+C asks the scan to stop and return what it has; the
-        // second gives up and exits. Registration can fail when a handler
+        // First Ctrl+C asks a scan to stop and return what it has, and a
+        // removal to stop before its next item; the second gives up and exits. Registration can fail when a handler
         // already exists (tests running many Contexts in one process); the
         // scan simply is not interruptible then, which is how it always was.
         let cancel = crate::scanner::CancelToken::new();
@@ -226,9 +226,9 @@ impl Context {
                     std::process::exit(130);
                 }
                 token.cancel();
-                // Only the scanner polls the token, so promise no more than
-                // that: other commands keep running until their current step
-                // finishes or the second press aborts.
+                // Only the scanner and `clean`'s executor poll the token, so
+                // promise no more than that: other work keeps running until
+                // its current step finishes or the second press aborts.
                 eprintln!("\nStopping as soon as possible. Press Ctrl+C again to abort now.");
             });
         }

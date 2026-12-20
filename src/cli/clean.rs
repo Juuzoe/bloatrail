@@ -120,6 +120,14 @@ pub fn run(context: &Context, args: &CleanArgs) -> Result<()> {
         return preview(context, &plan, &withheld, args, interactive);
     }
 
+    // Ctrl+C during the scan asked for a stop, so there is nothing to ask about.
+    if context.cancel.is_cancelled() {
+        return context.emit(&format!(
+            "\n{}\n",
+            context.theme.dim("Stopped. Nothing was removed.")
+        ));
+    }
+
     let selected = match resolve_selection(context, &plan, args, interactive)? {
         Some(selected) if !selected.is_empty() => selected,
         _ => return context.emit(&format!("\n{}\n", context.theme.dim("Nothing selected."))),
@@ -217,7 +225,7 @@ fn execute(
     let (groups, late) = withhold_excluded(selected, &excludes);
     let spared = withheld.iter().chain(&late).map(|held| held.path.clone());
 
-    let executor = Executor::new(
+    let mut executor = Executor::new(
         &plan.root,
         &context.known,
         &context.classifier,
@@ -230,6 +238,10 @@ fn execute(
         },
     )
     .sparing(spared);
+    // A dry run changes nothing and still previews an interrupted scan.
+    if !mode.dry_run {
+        executor = executor.cancelled_by(context.cancel.clone());
+    }
     let mut report = executor.run(groups.iter());
     report.failures.extend(late);
     report
@@ -486,6 +498,49 @@ fn confirm(context: &Context) -> Result<bool> {
 mod tests {
     use super::*;
     use clap::Parser;
+
+    #[test]
+    fn ctrl_c_stops_a_real_run_and_leaves_a_preview_whole() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("project");
+        let target = root.join("target");
+        std::fs::create_dir_all(target.join("debug")).unwrap();
+        std::fs::write(root.join("Cargo.toml"), b"[package]\nname = \"p\"\n").unwrap();
+        std::fs::write(target.join("debug/app"), vec![0u8; 2048]).unwrap();
+        let config = temp.path().join("config.toml");
+        std::fs::write(&config, "").unwrap();
+
+        let cli = crate::cli::Cli::try_parse_from([
+            "bloatrail".as_ref(),
+            "clean".as_ref(),
+            "--no-progress".as_ref(),
+            "--config".as_ref(),
+            config.as_os_str(),
+        ])
+        .unwrap();
+        let context = Context::new(&cli.global).unwrap();
+        let scan = context.scan(root).unwrap();
+        let plan = CleanupPlan::from_scan_with(&scan, context.settings.stale_days);
+        let selected: Vec<_> = plan.selectable().collect();
+        let run = |dry_run| {
+            let mode = ExecutionMode {
+                dry_run,
+                permanent: true,
+                limit: CleanupSafety::Safe,
+            };
+            execute(&context, &plan, &selected, &[], mode)
+        };
+
+        context.cancel.cancel();
+        let preview = run(true);
+        assert!(!preview.cancelled);
+        assert_eq!(preview.removed.len(), 1);
+
+        let report = run(false);
+        assert!(report.cancelled);
+        assert!(report.removed.is_empty());
+        assert!(target.join("debug/app").exists());
+    }
 
     #[test]
     fn an_excluded_file_that_appears_after_the_scan_still_holds_its_folder() {

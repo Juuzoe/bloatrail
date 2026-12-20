@@ -19,6 +19,7 @@ use crate::cleanup::safety::SafetyGuard;
 use crate::error::{Error, Result};
 use crate::pattern::ExcludeSet;
 use crate::platform::KnownPaths;
+use crate::scanner::CancelToken;
 
 /// How a removal was performed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,6 +77,8 @@ pub struct ExecutionReport {
     pub bytes_freed: u64,
     /// Whether this was a dry run.
     pub dry_run: bool,
+    /// Whether the run was stopped on request with items still to go.
+    pub cancelled: bool,
 }
 
 impl ExecutionReport {
@@ -135,6 +138,7 @@ pub struct Executor<'a> {
     guard: SafetyGuard<'a>,
     options: ExecutionOptions,
     spared: HashSet<PathBuf>,
+    cancel: CancelToken,
 }
 
 impl<'a> Executor<'a> {
@@ -150,7 +154,18 @@ impl<'a> Executor<'a> {
             guard: SafetyGuard::new(root, known, classifier, options.limit),
             options,
             spared: HashSet::new(),
+            cancel: CancelToken::new(),
         }
+    }
+
+    /// Stop between items once `cancel` is set.
+    ///
+    /// What was removed by then stays in the report, and
+    /// [`ExecutionReport::cancelled`] says that the run was cut short.
+    #[must_use]
+    pub fn cancelled_by(mut self, cancel: CancelToken) -> Self {
+        self.cancel = cancel;
+        self
     }
 
     /// Keep age-limited sweeps out of these directories.
@@ -172,7 +187,7 @@ impl<'a> Executor<'a> {
             ..ExecutionReport::default()
         };
 
-        for group in groups {
+        'groups: for group in groups {
             if !group.is_selectable() {
                 report.failures.push(Failure {
                     path: PathBuf::from(&group.title),
@@ -182,8 +197,13 @@ impl<'a> Executor<'a> {
                 continue;
             }
             for target in &group.targets {
+                if self.cancel.is_cancelled() {
+                    report.cancelled = true;
+                    break 'groups;
+                }
                 match self.execute_target(target) {
                     Ok(sweep) => {
+                        report.cancelled |= sweep.stopped;
                         for removal in sweep.removed {
                             report.bytes_freed = report.bytes_freed.saturating_add(removal.bytes);
                             report.removed.push(removal);
@@ -211,6 +231,7 @@ impl<'a> Executor<'a> {
                 Ok(AgedSweep {
                     removed: vec![removal],
                     preserved: Vec::new(),
+                    stopped: false,
                 })
             }
             TargetKind::AgedFiles { days } => self.remove_aged_files(&target.path, days),
@@ -294,6 +315,10 @@ impl<'a> Executor<'a> {
                 continue;
             };
             for entry in entries.flatten() {
+                if self.cancel.is_cancelled() {
+                    sweep.stopped = true;
+                    return Ok(sweep);
+                }
                 let Ok(file_type) = entry.file_type() else {
                     continue;
                 };
@@ -421,6 +446,7 @@ pub fn withhold_excluded(
 struct AgedSweep {
     removed: Vec<Removal>,
     preserved: Vec<Failure>,
+    stopped: bool,
 }
 
 /// Whether a directory name is hidden, matching the scanner's rule.
@@ -723,6 +749,57 @@ mod tests {
             matches!(error, Error::Io { .. }),
             "unexpected error: {error}"
         );
+    }
+
+    #[test]
+    fn a_cancelled_run_stops_before_the_next_item() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let first = cargo_project(&root.join("first"));
+        let second = cargo_project(&root.join("second"));
+        let groups = [group_for(first.clone()), group_for(second.clone())];
+
+        let known = KnownPaths::empty();
+        let classifier = Classifier::with_default_detectors();
+        let cancel = CancelToken::new();
+        let executor = permanent_executor(root, &known, &classifier).cancelled_by(cancel.clone());
+
+        // The request arrives once the first folder is done, as the run
+        // reaches for the next one.
+        let mut handed_out = 0;
+        let report = executor.run(groups.iter().inspect(|_| {
+            handed_out += 1;
+            if handed_out == 2 {
+                cancel.cancel();
+            }
+        }));
+
+        assert!(report.cancelled);
+        assert_eq!(report.removed.len(), 1);
+        assert!(!first.exists());
+        assert!(second.join("debug/artifact.bin").exists());
+        assert!(report.failures.is_empty(), "{:?}", report.failures);
+    }
+
+    #[test]
+    fn a_cancelled_age_limited_sweep_removes_no_more_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("old.log");
+        std::fs::write(&file, b"x").unwrap();
+
+        let known = KnownPaths::empty();
+        let classifier = Classifier::with_default_detectors();
+        let cancel = CancelToken::new();
+        cancel.cancel();
+        let executor =
+            permanent_executor(temp.path(), &known, &classifier).cancelled_by(cancel.clone());
+
+        // An age of zero days makes every file old enough.
+        let sweep = executor.remove_aged_files(temp.path(), 0).unwrap();
+
+        assert!(sweep.stopped);
+        assert!(sweep.removed.is_empty());
+        assert!(file.exists());
     }
 
     #[test]

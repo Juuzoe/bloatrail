@@ -736,7 +736,19 @@ fn cleanup(app: &mut App, bundle: &Arc<Bundle>, ui: &mut egui::Ui, ctx: &egui::C
                 app.run_cleanup(ctx, true);
             }
             if busy {
-                ui.label(dim(ui, "Working…"));
+                let stopping = app.stop_requested();
+                if ui
+                    .add_enabled(!stopping, egui::Button::new("Cancel"))
+                    .clicked()
+                {
+                    app.cancel_cleanup();
+                }
+                let note = if stopping {
+                    "Stopping…"
+                } else {
+                    "Working…"
+                };
+                ui.label(dim(ui, note));
             } else if any {
                 ui.label(dim(
                     ui,
@@ -873,6 +885,13 @@ fn report_block(report: &ExecutionReport, bundle: &Bundle, ui: &mut egui::Ui) {
             RichText::new(line)
                 .color(safety_color(safety, dark))
                 .small(),
+        );
+    }
+
+    if report.cancelled {
+        ui.label(
+            RichText::new("Stopped on request: the rest was left in place.")
+                .color(safety_color(CleanupSafety::Review, dark)),
         );
     }
 

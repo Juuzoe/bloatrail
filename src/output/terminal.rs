@@ -422,6 +422,13 @@ pub fn execution_report(report: &ExecutionReport, theme: &Theme, known: &KnownPa
     }
 
     let _ = writeln!(out);
+    if report.cancelled {
+        let _ = writeln!(
+            out,
+            "{}",
+            theme.review("Stopped on request: the rest was left in place.")
+        );
+    }
     let verb = if report.dry_run {
         "Would free"
     } else {

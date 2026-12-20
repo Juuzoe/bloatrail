@@ -312,6 +312,9 @@ pub struct ExecutionView {
     pub removed: Vec<RemovalView>,
     /// Paths not removed, with reasons.
     pub failures: Vec<FailureView>,
+    /// Present and `true` when the run was stopped with items still to go.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cancelled: bool,
 }
 
 /// One removal.
@@ -392,6 +395,7 @@ pub fn clean_document(
         execution: execution.map(|report| ExecutionView {
             dry_run: report.dry_run,
             bytes_freed: report.bytes_freed,
+            cancelled: report.cancelled,
             removed: report
                 .removed
                 .iter()

@@ -149,6 +149,8 @@ pub struct App {
     pub last_report: Option<ExecutionReport>,
     /// Whether a removal is running.
     pub cleaning: bool,
+    /// Stops the running removal or preview between items.
+    removal_cancel: CancelToken,
     /// The most recent error, shown in the status bar.
     pub error: Option<String>,
     /// The user asked to close while a removal was running; close when done.
@@ -184,6 +186,7 @@ impl App {
             confirm_just_opened: false,
             last_report: None,
             cleaning: false,
+            removal_cancel: CancelToken::new(),
             error: None,
             close_after_clean: false,
             #[cfg(feature = "screenshots")]
@@ -314,6 +317,16 @@ impl App {
         }
     }
 
+    /// Ask the running removal to stop before its next item.
+    pub fn cancel_cleanup(&mut self) {
+        self.removal_cancel.cancel();
+    }
+
+    /// Whether the running removal has been asked to stop.
+    pub fn stop_requested(&self) -> bool {
+        self.removal_cancel.is_cancelled()
+    }
+
     /// Groups currently ticked, in plan order.
     pub fn selection<'a>(&self, plan: &'a CleanupPlan) -> Vec<&'a CleanupGroup> {
         plan.groups
@@ -361,6 +374,9 @@ impl App {
             .min(CleanupSafety::Review);
 
         self.cleaning = true;
+        // A token stays set once used, so each run gets its own.
+        self.removal_cancel = CancelToken::new();
+        let cancel = self.removal_cancel.clone();
         let tx = self.tx.clone();
         let repaint = ctx.clone();
         std::thread::spawn(move || {
@@ -388,7 +404,8 @@ impl App {
                     excludes,
                     include_hidden,
                 },
-            );
+            )
+            .cancelled_by(cancel);
             let mut report = executor.run(groups.iter());
             report.failures.extend(refused);
             notice.disarm();
@@ -566,7 +583,7 @@ struct Swept {
 /// every file removed beneath it and, for a directory target nested inside it,
 /// that directory's old-file bytes as the scan measured them (`stale_bytes`).
 /// It stays listed whenever something beneath it failed to go; otherwise it
-/// goes once nothing old is left or once its own sweep ran. Groups are
+/// goes once nothing old is left or once its own sweep ran to the end. Groups are
 /// re-totalled from what remains and dropped once this removal emptied them.
 fn drop_removed_targets(
     plan: &mut CleanupPlan,
@@ -673,7 +690,7 @@ fn drop_removed_targets(
                 changed = true;
                 target.bytes = target.bytes.saturating_sub(entry.bytes);
                 target.files = target.files.saturating_sub(entry.files);
-                entry.failed || (target.bytes > 0 && !entry.own_sweep)
+                entry.failed || (target.bytes > 0 && (!entry.own_sweep || report.cancelled))
             }
             TargetKind::External => true,
         });
@@ -820,6 +837,7 @@ mod tests {
             failures: vec![failure("/r/c/node_modules")],
             bytes_freed: 150,
             dry_run: false,
+            cancelled: false,
         };
         drop_removed_targets(&mut plan, &report, |_| 0);
 
@@ -850,6 +868,7 @@ mod tests {
             failures: vec![failure("/r/Downloads/b.zip")],
             bytes_freed: 100,
             dry_run: false,
+            cancelled: false,
         };
         drop_removed_targets(&mut plan, &report, |_| 0);
 
@@ -929,6 +948,7 @@ mod tests {
             failures: vec![failure("/r/Downloads/c.zip")],
             bytes_freed: 120,
             dry_run: false,
+            cancelled: false,
         };
         drop_removed_targets(&mut plan, &report, |_| 0);
 
@@ -995,6 +1015,28 @@ mod tests {
 
         assert!(plan.groups.is_empty());
         assert_eq!(plan.recoverable().0, 0);
+    }
+
+    #[test]
+    fn a_stopped_sweep_leaves_its_location_listed() {
+        let mut plan = plan(vec![group(
+            1,
+            vec![target(
+                "/r/Downloads",
+                100,
+                TargetKind::AgedFiles { days: 90 },
+            )],
+        )]);
+        let report = ExecutionReport {
+            removed: vec![removal("/r/Downloads/a.zip", 60)],
+            bytes_freed: 60,
+            cancelled: true,
+            ..ExecutionReport::default()
+        };
+        drop_removed_targets(&mut plan, &report, |_| 0);
+
+        assert_eq!(plan.groups.len(), 1);
+        assert_eq!(plan.groups[0].bytes, 40);
     }
 
     fn growth(reclaimable_now: u64) -> Growth {
