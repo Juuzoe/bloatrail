@@ -16,7 +16,7 @@ use bloatrail::analysis::CleanupSafety;
 use bloatrail::cleanup::executor::{
     withhold_excluded, ExecutionOptions, ExecutionReport, Executor,
 };
-use bloatrail::cleanup::planner::{CleanupGroup, CleanupPlan};
+use bloatrail::cleanup::planner::{CleanupGroup, CleanupPlan, TargetKind};
 use bloatrail::config::{self, Overrides, Settings};
 use bloatrail::history::{self, Growth, Snapshot};
 use bloatrail::pattern::ExcludeSet;
@@ -346,6 +346,28 @@ impl App {
         )
     }
 
+    /// The folders the plan offers whole that were not ticked but lie inside a
+    /// ticked age-limited location, whose sweep would otherwise enter them.
+    fn unticked_folders_inside_sweeps(&self, plan: &CleanupPlan) -> Vec<CleanupGroup> {
+        let swept: Vec<&Path> = self
+            .selection(plan)
+            .into_iter()
+            .flat_map(|group| &group.targets)
+            .filter(|target| matches!(target.kind, TargetKind::AgedFiles { .. }))
+            .map(|target| target.path.as_path())
+            .collect();
+        let mut groups = plan.groups.clone();
+        for (index, group) in groups.iter_mut().enumerate() {
+            let ticked = self.selected_groups.contains(&index);
+            group.targets.retain(|target| {
+                !ticked
+                    && target.kind == TargetKind::Directory
+                    && swept.iter().any(|root| target.path.starts_with(root))
+            });
+        }
+        groups
+    }
+
     /// Run the executor over the current selection.
     ///
     /// The GUI never deletes permanently: everything goes to the platform
@@ -366,6 +388,7 @@ impl App {
         if groups.is_empty() {
             return;
         }
+        let nested = self.unticked_folders_inside_sweeps(&bundle.plan);
         let limit = groups
             .iter()
             .map(|group| group.safety)
@@ -388,7 +411,8 @@ impl App {
             };
             let classifier = Classifier::with_default_detectors();
             let known = KnownPaths::discover();
-            let (groups, refused) = withhold_excluded(groups, &excludes);
+            let (groups, mut refused) = withhold_excluded(groups, &excludes);
+            refused.extend(withhold_excluded(nested, &excludes).1);
             let executor = Executor::new(
                 &root,
                 &known,
@@ -405,6 +429,7 @@ impl App {
                     include_hidden,
                 },
             )
+            .sparing(refused.iter().map(|held| held.path.clone()))
             .cancelled_by(cancel);
             let mut report = executor.run(groups.iter());
             report.failures.extend(refused);
@@ -590,9 +615,6 @@ fn drop_removed_targets(
     report: &ExecutionReport,
     stale_bytes: impl Fn(&std::path::Path) -> u64,
 ) {
-    use bloatrail::cleanup::planner::TargetKind;
-    use std::path::Path;
-
     let removed: HashSet<&Path> = report.removed.iter().map(|r| r.path.as_path()).collect();
     let directory_targets: HashSet<&Path> = plan
         .groups
@@ -759,7 +781,7 @@ mod tests {
     use super::*;
     use bloatrail::analysis::domain::{Category, Confidence, Detection};
     use bloatrail::cleanup::executor::{Failure, Removal, RemovalMethod};
-    use bloatrail::cleanup::planner::{CleanupTarget, TargetKind};
+    use bloatrail::cleanup::planner::CleanupTarget;
 
     fn target(path: &str, bytes: u64, kind: TargetKind) -> CleanupTarget {
         CleanupTarget {
@@ -1037,6 +1059,90 @@ mod tests {
 
         assert_eq!(plan.groups.len(), 1);
         assert_eq!(plan.groups[0].bytes, 40);
+    }
+
+    /// An app showing a finished scan of `root` that ran under `exclude`.
+    fn app_showing(root: &Path, exclude: &str) -> App {
+        let settings = Settings {
+            exclude: vec![exclude.to_string()],
+            ..Settings::default()
+        };
+        let options = settings.scan_options(root.to_path_buf());
+        let known = KnownPaths::discover();
+        let classifier = Classifier::with_default_detectors();
+        let scan = scanner::scan(&options, &classifier, &known).unwrap();
+        let plan = CleanupPlan::from_scan_with(&scan, settings.stale_days)
+            .without_excluded(&options.excludes);
+        let bundle = Bundle {
+            scan,
+            plan,
+            largest_directories: Vec::new(),
+            removed: Removed::default(),
+            known,
+            growth: None,
+            settings,
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        App {
+            path_text: String::new(),
+            view: View::Cleanup,
+            largest_mode: LargestMode::Files,
+            selected_node: None,
+            expanded: HashSet::new(),
+            selected_groups: HashSet::new(),
+            confirm_open: false,
+            confirm_just_opened: false,
+            last_report: None,
+            cleaning: false,
+            removal_cancel: CancelToken::new(),
+            error: None,
+            close_after_clean: false,
+            #[cfg(feature = "screenshots")]
+            shot: None,
+            phase: Phase::Ready(Arc::new(bundle)),
+            tx,
+            rx,
+            scan_elapsed: std::time::Instant::now(),
+        }
+    }
+
+    #[test]
+    fn an_age_limited_sweep_leaves_a_refused_folder_whole() {
+        let temp = tempfile::tempdir().unwrap();
+        let cache = temp.path().join("tmp/__pycache__");
+        std::fs::create_dir_all(&cache).unwrap();
+        let then = std::time::SystemTime::now() - std::time::Duration::from_secs(400 * 86_400);
+        for name in ["loose.dat", "__pycache__/m.pyc", "__pycache__/notes.keepme"] {
+            let file = std::fs::File::create(temp.path().join("tmp").join(name)).unwrap();
+            std::io::Write::write_all(&mut &file, &[0u8; 1000]).unwrap();
+            file.set_modified(then).unwrap();
+        }
+
+        // With the refused folder ticked beside the sweep, and without it.
+        for both in [true, false] {
+            let mut app = app_showing(temp.path(), "*.keepme");
+            let bundle = app.bundle().unwrap();
+            assert_eq!(bundle.plan.groups.len(), 2, "{:?}", bundle.plan.groups);
+            app.selected_groups = (0..2)
+                .filter(|&index| both || bundle.plan.groups[index].targets[0].path.ends_with("tmp"))
+                .collect();
+            drop(bundle);
+
+            // A preview walks exactly as a removal does, and removes nothing.
+            app.run_cleanup(&egui::Context::default(), true);
+            let Ok(Msg::CleanFinished(report)) =
+                app.rx.recv_timeout(std::time::Duration::from_secs(60))
+            else {
+                panic!("the removal worker sent no report");
+            };
+
+            let removed: Vec<_> = report.removed.iter().map(|r| &r.path).collect();
+            assert_eq!(removed.len(), 1, "both ticked: {both}, {removed:?}");
+            assert!(removed[0].ends_with("loose.dat"), "{removed:?}");
+            assert_eq!(report.refused_count(), 1, "{:?}", report.failures);
+            assert!(report.failures[0].path.ends_with("__pycache__"));
+            assert!(report.failures[0].reason.contains("notes.keepme"));
+        }
     }
 
     fn growth(reclaimable_now: u64) -> Growth {

@@ -1121,6 +1121,91 @@ fn clean_keeps_a_folder_holding_an_excluded_file() {
     }
 }
 
+/// Takes away everyone's right to list a directory, until dropped.
+struct Locked(std::path::PathBuf);
+
+impl Locked {
+    fn new(path: &Path) -> Self {
+        let locked = Locked(path.to_path_buf());
+        #[cfg(unix)]
+        locked.set_mode(0o000);
+        // `S-1-1-0` is Everyone, whatever language Windows speaks.
+        #[cfg(windows)]
+        locked.icacls(&["/deny", "*S-1-1-0:(RD)"]);
+        locked
+    }
+
+    #[cfg(unix)]
+    fn set_mode(&self, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[cfg(windows)]
+    fn icacls(&self, args: &[&str]) {
+        let output = std::process::Command::new("icacls")
+            .arg(&self.0)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
+}
+
+impl Drop for Locked {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        self.set_mode(0o755);
+        #[cfg(windows)]
+        self.icacls(&["/remove:d", "*S-1-1-0"]);
+    }
+}
+
+#[test]
+fn clean_keeps_a_folder_it_cannot_fully_read_when_exclusions_are_set() {
+    let fixture = Fixture::new();
+    fixture.rust_project("api", 8192);
+    let built = fixture.join("api/target/debug/app");
+    let kept = fixture.file("api/target/locked/notes.keepme", 100);
+    let locked = Locked::new(&fixture.join("api/target/locked"));
+    if std::fs::read_dir(&locked.0).is_ok() {
+        eprintln!("skipped: this user reads a locked directory anyway");
+        return;
+    }
+    let state = Fixture::new();
+    let root = fixture.path().to_string_lossy().into_owned();
+    let clean = |flags: &[&str]| {
+        let args = [&["clean", &root, "--no-progress", "--all"], flags].concat();
+        let output = run(state.path(), &args);
+        assert!(output.status.success(), "{output:?}");
+        output
+    };
+
+    let exclude = ["--exclude", "*.keepme"];
+    let real = json(&clean(
+        &[&exclude[..], &["--json", "--yes", "--permanent"]].concat(),
+    ));
+    assert!(built.exists(), "the folder is left whole");
+    let removed = real["execution"]["removed"].as_array().unwrap();
+    assert!(removed.is_empty(), "{removed:?}");
+    let failures = real["execution"]["failures"].as_array().unwrap();
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    assert_eq!(failures[0]["refused"], true);
+    let reason = failures[0]["reason"].as_str().unwrap();
+    assert!(reason.contains("locked` cannot be read"), "{reason}");
+
+    let text = stdout(&clean(&exclude));
+    assert!(text.contains("Kept because of exclusions"), "{text}");
+    assert!(text.contains("cannot be read"), "{text}");
+
+    // With nothing excluded there is nothing it could be hiding.
+    let free = json(&clean(&["--json"]));
+    assert_eq!(free["execution"]["removed"].as_array().unwrap().len(), 1);
+
+    drop(locked);
+    assert!(kept.exists());
+}
+
 #[test]
 fn an_age_limited_sweep_stays_out_of_a_withheld_folder() {
     let fixture = Fixture::new();

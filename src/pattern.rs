@@ -14,6 +14,7 @@
 //! Within a segment, `*` matches any run of characters and `?` matches one. A
 //! whole segment of `**` matches zero or more path components.
 
+use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 
 /// A compiled exclusion pattern.
@@ -300,24 +301,52 @@ impl ExcludeSet {
     /// Removing a directory removes everything in it, so a directory holding
     /// an excluded entry cannot be removed whole without removing that entry
     /// too. Links and junctions are not followed: removal does not follow them
-    /// either, so nothing behind one is at stake.
+    /// either, so nothing behind one is at stake. A folder that cannot be read
+    /// is passed over.
     #[must_use]
     pub fn excluded_within(&self, dir: &Path) -> Option<PathBuf> {
+        match self.obstacle_within(dir) {
+            Some(Obstacle::Excluded(path)) => Some(path),
+            Some(Obstacle::Unreadable(_)) | None => None,
+        }
+    }
+
+    /// What stops `dir` from being removed whole under these exclusions: an
+    /// excluded entry beneath it or, when none is found, the first place that
+    /// could not be read and so may hide one.
+    pub(crate) fn obstacle_within(&self, dir: &Path) -> Option<Obstacle> {
         if self.is_empty() {
             return None;
         }
+        let mut unreadable = None;
         let mut stack = vec![dir.to_path_buf()];
         while let Some(current) = stack.pop() {
-            let Ok(entries) = std::fs::read_dir(&current) else {
-                continue;
+            let entries = match std::fs::read_dir(&current) {
+                Ok(entries) => entries,
+                // A folder that has gone holds nothing to protect.
+                Err(error) if error.kind() == ErrorKind::NotFound => continue,
+                Err(_) => {
+                    unreadable.get_or_insert(current);
+                    continue;
+                }
             };
-            for entry in entries.flatten() {
+            for entry in entries {
+                let Ok(entry) = entry else {
+                    unreadable.get_or_insert_with(|| current.clone());
+                    // A listing that failed once may fail the same way forever.
+                    break;
+                };
                 let path = entry.path();
                 if self.excludes(&path, &entry.file_name().to_string_lossy()) {
-                    return Some(path);
+                    return Some(Obstacle::Excluded(path));
                 }
-                let Ok(meta) = std::fs::symlink_metadata(&path) else {
-                    continue;
+                let meta = match std::fs::symlink_metadata(&path) {
+                    Ok(meta) => meta,
+                    Err(error) if error.kind() == ErrorKind::NotFound => continue,
+                    Err(_) => {
+                        unreadable.get_or_insert(path);
+                        continue;
+                    }
                 };
                 if meta.is_dir()
                     && !meta.file_type().is_symlink()
@@ -327,8 +356,17 @@ impl ExcludeSet {
                 }
             }
         }
-        None
+        unreadable.map(Obstacle::Unreadable)
     }
+}
+
+/// Why a directory cannot be removed whole while exclusions are set.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Obstacle {
+    /// This entry is excluded.
+    Excluded(PathBuf),
+    /// This place could not be read, so what it holds is unknown.
+    Unreadable(PathBuf),
 }
 
 #[cfg(test)]

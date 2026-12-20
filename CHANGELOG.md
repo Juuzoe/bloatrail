@@ -15,9 +15,13 @@ Notable changes to Bloatrail. Versions follow [semantic versioning](https://semv
 - An age-limited cleanup moves old files to the Recycle Bin or Trash in batches,
   which is faster for large folders. A file that fails to move is still listed
   with its reason.
+- When exclusions are set, a folder with a subfolder that cannot be read is
+  refused, and the report names the subfolder.
 
 ### Desktop app
 
+- An age-limited cleanup leaves a folder that holds an excluded file whole, as
+  `bloatrail clean` does, and the report names the folder.
 - The removal report lists refusals and failures apart, and caps each list.
   Its heading says items moved only when some did.
 

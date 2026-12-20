@@ -17,7 +17,7 @@ use crate::analysis::{sensitive, Classifier};
 use crate::cleanup::planner::{CleanupGroup, CleanupTarget, TargetKind};
 use crate::cleanup::safety::SafetyGuard;
 use crate::error::{Error, Result};
-use crate::pattern::ExcludeSet;
+use crate::pattern::{ExcludeSet, Obstacle};
 use crate::platform::KnownPaths;
 use crate::scanner::CancelToken;
 
@@ -425,7 +425,8 @@ impl<'a> Executor<'a> {
 ///
 /// That is a target that is excluded itself, lies beneath an excluded
 /// directory, or is a directory removed whole with an excluded entry inside
-/// it. Each one comes back as a refusal naming the reason; groups left with no
+/// it, or with a folder inside it that cannot be read and so may hold one.
+/// Each one comes back as a refusal naming the reason; groups left with no
 /// targets are dropped. Age-limited targets are only checked for the first
 /// two, because [`Executor`] already skips excluded entries while sweeping.
 #[must_use]
@@ -443,12 +444,19 @@ pub fn withhold_excluded(
             let reason = if excludes.covers(&target.path) {
                 Some("it is excluded in the configuration".to_string())
             } else if target.kind == TargetKind::Directory {
-                excludes.excluded_within(&target.path).map(|inside| {
-                    format!(
-                        "it contains `{}`, which is excluded in the configuration",
-                        inside.display()
-                    )
-                })
+                excludes
+                    .obstacle_within(&target.path)
+                    .map(|obstacle| match obstacle {
+                        Obstacle::Excluded(inside) => format!(
+                            "it contains `{}`, which is excluded in the configuration",
+                            inside.display()
+                        ),
+                        Obstacle::Unreadable(inside) => format!(
+                            "`{}` cannot be read, so it may hold files excluded in the \
+                             configuration",
+                            inside.display()
+                        ),
+                    })
             } else {
                 None
             };
