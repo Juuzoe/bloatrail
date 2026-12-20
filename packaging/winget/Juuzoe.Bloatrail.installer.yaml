@@ -1,24 +1,24 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.28.0.schema.json
 PackageIdentifier: Juuzoe.Bloatrail
-PackageVersion: 0.5.0
+PackageVersion: 0.5.1
 InstallerType: zip
 NestedInstallerType: portable
 Installers:
   - Architecture: x64
-    InstallerUrl: https://github.com/Juuzoe/bloatrail/releases/download/v0.5.0/bloatrail-v0.5.0-x86_64-pc-windows-msvc.zip
-    InstallerSha256: 5C1BC08383E1CE27B69B911D6FF9950F879AF9CD71AE5A290D76778A20AA1A23
+    InstallerUrl: https://github.com/Juuzoe/bloatrail/releases/download/v0.5.1/bloatrail-v0.5.1-x86_64-pc-windows-msvc.zip
+    InstallerSha256: 8A53D8BA03017CBA72CA1324E2F25764BD189093EA969660502D6E71A07F292F
     NestedInstallerFiles:
-      - RelativeFilePath: bloatrail-v0.5.0-x86_64-pc-windows-msvc\bloatrail.exe
+      - RelativeFilePath: bloatrail-v0.5.1-x86_64-pc-windows-msvc\bloatrail.exe
         PortableCommandAlias: bloatrail
-      - RelativeFilePath: bloatrail-v0.5.0-x86_64-pc-windows-msvc\bloatrail-gui.exe
+      - RelativeFilePath: bloatrail-v0.5.1-x86_64-pc-windows-msvc\bloatrail-gui.exe
         PortableCommandAlias: bloatrail-gui
   - Architecture: arm64
-    InstallerUrl: https://github.com/Juuzoe/bloatrail/releases/download/v0.5.0/bloatrail-v0.5.0-aarch64-pc-windows-msvc.zip
-    InstallerSha256: C3DB10C8A5350F39178EAFC3C2C6783AAF914A8BE578CF1D1291EE70661093EB
+    InstallerUrl: https://github.com/Juuzoe/bloatrail/releases/download/v0.5.1/bloatrail-v0.5.1-aarch64-pc-windows-msvc.zip
+    InstallerSha256: F67077CEB90681493F8B0F000B57B52472547EAE47670A9C3E3A8EABBB4EE207
     NestedInstallerFiles:
-      - RelativeFilePath: bloatrail-v0.5.0-aarch64-pc-windows-msvc\bloatrail.exe
+      - RelativeFilePath: bloatrail-v0.5.1-aarch64-pc-windows-msvc\bloatrail.exe
         PortableCommandAlias: bloatrail
-      - RelativeFilePath: bloatrail-v0.5.0-aarch64-pc-windows-msvc\bloatrail-gui.exe
+      - RelativeFilePath: bloatrail-v0.5.1-aarch64-pc-windows-msvc\bloatrail-gui.exe
         PortableCommandAlias: bloatrail-gui
 ManifestType: installer
 ManifestVersion: 1.28.0

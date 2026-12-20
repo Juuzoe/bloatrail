@@ -7,28 +7,28 @@
 class Bloatrail < Formula
   desc "Developer-aware disk analyser that explains what is safe to delete"
   homepage "https://github.com/Juuzoe/bloatrail"
-  version "0.5.0"
+  version "0.5.1"
   license "MIT"
 
   on_macos do
     on_arm do
-      url "https://github.com/Juuzoe/bloatrail/releases/download/v0.5.0/bloatrail-v0.5.0-aarch64-apple-darwin.tar.gz"
-      sha256 "1e209d65705cc27ba168a8b3941692c079f563407945de3cff44e73d88cde4a9"
+      url "https://github.com/Juuzoe/bloatrail/releases/download/v0.5.1/bloatrail-v0.5.1-aarch64-apple-darwin.tar.gz"
+      sha256 "218785bde3359ac8b68fa1810985ca778e7c2d73db73ba2f3ca5739c023475b4"
     end
     on_intel do
-      url "https://github.com/Juuzoe/bloatrail/releases/download/v0.5.0/bloatrail-v0.5.0-x86_64-apple-darwin.tar.gz"
-      sha256 "3385d2b5384b5f9762cfd8959c7371851ea5d2cd625f665ffe381601cca314db"
+      url "https://github.com/Juuzoe/bloatrail/releases/download/v0.5.1/bloatrail-v0.5.1-x86_64-apple-darwin.tar.gz"
+      sha256 "dfe01ed5b5d5deef9e2b23206f43e4d622a8f4e92bc2296947040e784f3f6212"
     end
   end
 
   on_linux do
     on_arm do
-      url "https://github.com/Juuzoe/bloatrail/releases/download/v0.5.0/bloatrail-v0.5.0-aarch64-unknown-linux-musl.tar.gz"
-      sha256 "6b3fb846172c20bb87379ff5adb4172f52d50cb477975adc4d369622a9dc3ac3"
+      url "https://github.com/Juuzoe/bloatrail/releases/download/v0.5.1/bloatrail-v0.5.1-aarch64-unknown-linux-musl.tar.gz"
+      sha256 "fdc1dbfbe1a004d28de51ad247c64c54682abf99ef1d92df514cc13a8b29ebe8"
     end
     on_intel do
-      url "https://github.com/Juuzoe/bloatrail/releases/download/v0.5.0/bloatrail-v0.5.0-x86_64-unknown-linux-musl.tar.gz"
-      sha256 "60d1fe7edf53bb3642cda7f7d9e98e8265457f8c6ffd52acbafe223b744cc971"
+      url "https://github.com/Juuzoe/bloatrail/releases/download/v0.5.1/bloatrail-v0.5.1-x86_64-unknown-linux-musl.tar.gz"
+      sha256 "346cbee243341b1e53538dd8c98c2bbc8e38530a788a3b18462bcd0478876d77"
     end
   end
 
