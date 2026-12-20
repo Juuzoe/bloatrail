@@ -66,6 +66,10 @@ jobs:
       # `cargo test --all-targets` skips doctests, so run them separately.
       - name: Doctests
         run: cargo test --doc --verbose
+      # The desktop app is behind the `gui` feature, so the steps above skip it.
+      # Its tests cover what the app is allowed to delete.
+      - name: Desktop app tests
+        run: cargo test --features gui --bin bloatrail-gui --verbose
 
   # Both numbers the README quotes get checked, because a stated MSRV nobody
   # tests is a guess. The CLI and the desktop app have different minimums:
