@@ -73,6 +73,11 @@ pub fn run(context: &Context, args: &CleanArgs) -> Result<()> {
 
     let root = context.resolve(args.path.as_ref())?;
     let scan = context.scan(root)?;
+    // A scan cut short by Ctrl+C holds only part of the tree, so a plan built
+    // from it would be partial and could be removed on `--yes`.
+    if scan.cancelled {
+        bail!("the scan was interrupted, so nothing was planned or removed");
+    }
     // The plan's age-limited figures must use the same threshold the scan used
     // to accumulate them, or the preview and the deletion disagree.
     // It is trimmed to the exclusions once, here, so the preview, the JSON
@@ -498,6 +503,40 @@ fn confirm(context: &Context) -> Result<bool> {
 mod tests {
     use super::*;
     use clap::Parser;
+
+    #[test]
+    fn a_scan_cut_short_by_ctrl_c_plans_and_removes_nothing() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("project");
+        let target = root.join("target");
+        std::fs::create_dir_all(target.join("debug")).unwrap();
+        std::fs::write(root.join("Cargo.toml"), b"[package]\nname = \"p\"\n").unwrap();
+        std::fs::write(target.join("debug/app"), vec![0u8; 2048]).unwrap();
+        let config = temp.path().join("config.toml");
+        std::fs::write(&config, "").unwrap();
+
+        let cli = crate::cli::Cli::try_parse_from([
+            "bloatrail".as_ref(),
+            "clean".as_ref(),
+            "--no-progress".as_ref(),
+            "--config".as_ref(),
+            config.as_os_str(),
+            root.as_os_str(),
+            "--all".as_ref(),
+            "--yes".as_ref(),
+            "--permanent".as_ref(),
+        ])
+        .unwrap();
+        let crate::cli::Command::Clean(args) = &cli.command else {
+            panic!("expected the clean command");
+        };
+        let context = Context::new(&cli.global).unwrap();
+        context.cancel.cancel();
+
+        let error = run(&context, args).unwrap_err();
+        assert!(error.to_string().contains("interrupted"));
+        assert!(target.join("debug/app").exists());
+    }
 
     #[test]
     fn ctrl_c_stops_a_real_run_and_leaves_a_preview_whole() {
