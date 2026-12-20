@@ -2,7 +2,11 @@
 
 Notable changes to Bloatrail. Versions follow [semantic versioning](https://semver.org).
 
-## Unreleased
+## 0.5.1
+
+**Please update if you use exclusions.** In 0.5.0 and earlier, `bloatrail clean`
+could remove a folder that held excluded files, and those files went with it.
+0.5.1 keeps such a folder and says why.
 
 ### Cleanup
 
@@ -24,6 +28,12 @@ Notable changes to Bloatrail. Versions follow [semantic versioning](https://semv
   `bloatrail clean` does, and the report names the folder.
 - The removal report lists refusals and failures apart, and caps each list.
   Its heading says items moved only when some did.
+
+### Library
+
+- `ExecutionReport` has a new public field, `cancelled`, which is true when a
+  run was stopped early. Code that builds the struct field by field needs to
+  set it.
 
 ## 0.5.0
 
