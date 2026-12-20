@@ -17,11 +17,14 @@ use anyhow::{bail, Result};
 use clap::Args;
 
 use crate::analysis::CleanupSafety;
-use crate::cleanup::executor::{ExecutionOptions, Executor};
-use crate::cleanup::planner::{CleanupGroup, CleanupPlan};
+use crate::cleanup::executor::{
+    withhold_excluded, ExecutionOptions, ExecutionReport, Executor, Failure,
+};
+use crate::cleanup::planner::{CleanupGroup, CleanupPlan, TargetKind};
 use crate::cli::Context;
 use crate::output::{json, terminal};
 use crate::pattern::ExcludeSet;
+use crate::scanner::tree::DirTree;
 
 /// Arguments for `bloatrail clean`.
 #[derive(Debug, Args)]
@@ -72,7 +75,12 @@ pub fn run(context: &Context, args: &CleanArgs) -> Result<()> {
     let scan = context.scan(root)?;
     // The plan's age-limited figures must use the same threshold the scan used
     // to accumulate them, or the preview and the deletion disagree.
-    let plan = CleanupPlan::from_scan_with(&scan, context.settings.stale_days);
+    // It is trimmed to the exclusions once, here, so the preview, the JSON
+    // document and a real run all start from what may be removed.
+    let excludes = ExcludeSet::new(&context.settings.exclude);
+    let mut plan =
+        CleanupPlan::from_scan_with(&scan, context.settings.stale_days).without_excluded(&excludes);
+    let withheld = withhold(&mut plan, &scan.tree, &excludes);
 
     let interactive = std::io::stdin().is_terminal() && !context.json;
 
@@ -83,7 +91,7 @@ pub fn run(context: &Context, args: &CleanArgs) -> Result<()> {
         || (args.yes && !args.all && !args.safe && args.select.is_none());
 
     if context.json {
-        return run_json(context, &plan, args, preview_only);
+        return run_json(context, &plan, &withheld, args, preview_only);
     }
 
     let mut out = terminal::header(&context.theme);
@@ -92,6 +100,13 @@ pub fn run(context: &Context, args: &CleanArgs) -> Result<()> {
         &context.theme,
         &context.known,
     ));
+    if !withheld.is_empty() {
+        out.push_str(&terminal::withheld_report(
+            &withheld,
+            &context.theme,
+            &context.known,
+        ));
+    }
     context.emit(&out)?;
 
     if plan.is_empty() {
@@ -102,7 +117,7 @@ pub fn run(context: &Context, args: &CleanArgs) -> Result<()> {
     }
 
     if preview_only {
-        return preview(context, &plan, args, interactive);
+        return preview(context, &plan, &withheld, args, interactive);
     }
 
     let selected = match resolve_selection(context, &plan, args, interactive)? {
@@ -123,19 +138,17 @@ pub fn run(context: &Context, args: &CleanArgs) -> Result<()> {
         .max()
         .unwrap_or(CleanupSafety::Safe);
 
-    let executor = Executor::new(
-        &plan.root,
-        &context.known,
-        &context.classifier,
-        ExecutionOptions {
+    let report = execute(
+        context,
+        &plan,
+        &selected,
+        &withheld,
+        ExecutionMode {
             dry_run: false,
             permanent: args.permanent,
             limit,
-            excludes: ExcludeSet::new(&context.settings.exclude),
-            include_hidden: context.settings.include_hidden,
         },
     );
-    let report = executor.run(selected.iter().copied());
     context.emit(&terminal::execution_report(
         &report,
         &context.theme,
@@ -143,10 +156,90 @@ pub fn run(context: &Context, args: &CleanArgs) -> Result<()> {
     ))
 }
 
+/// Take out of the plan every folder that holds an excluded entry, and its
+/// bytes out of any age-limited location counted around it.
+fn withhold(plan: &mut CleanupPlan, tree: &DirTree, excludes: &ExcludeSet) -> Vec<Failure> {
+    let (groups, withheld) = withhold_excluded(std::mem::take(&mut plan.groups), excludes);
+    plan.groups = groups;
+    if withheld.is_empty() {
+        return withheld;
+    }
+
+    for folder in &withheld {
+        let Some(id) = tree.find(&folder.path) else {
+            continue;
+        };
+        let total = &tree.node(id).total;
+        // How often the plan's sparse-file count included this folder.
+        let mut counted = 1;
+        for target in plan.groups.iter_mut().flat_map(|group| &mut group.targets) {
+            if matches!(target.kind, TargetKind::AgedFiles { .. })
+                && folder.path.starts_with(&target.path)
+            {
+                target.bytes = target.bytes.saturating_sub(total.stale_bytes);
+                counted += 1;
+            }
+        }
+        plan.sparse_files = plan
+            .sparse_files
+            .saturating_sub(total.sparse_files.saturating_mul(counted));
+    }
+    for group in &mut plan.groups {
+        group.targets.retain(|target| target.bytes > 0);
+        group.bytes = group.targets.iter().map(|target| target.bytes).sum();
+    }
+    plan.groups.retain(|group| !group.targets.is_empty());
+    plan.renumber();
+    withheld
+}
+
+/// What kind of run [`execute`] is making.
+struct ExecutionMode {
+    dry_run: bool,
+    permanent: bool,
+    limit: CleanupSafety,
+}
+
+/// Run the executor over `selected`.
+///
+/// Folders are withheld again here, at the moment of removal as the desktop app
+/// does it, so an excluded file that appeared after the scan (while the prompt
+/// was waiting, say) still holds its folder back.
+fn execute(
+    context: &Context,
+    plan: &CleanupPlan,
+    selected: &[&CleanupGroup],
+    withheld: &[Failure],
+    mode: ExecutionMode,
+) -> ExecutionReport {
+    let excludes = ExcludeSet::new(&context.settings.exclude);
+    let selected = selected.iter().map(|&group| group.clone()).collect();
+    let (groups, late) = withhold_excluded(selected, &excludes);
+    let spared = withheld.iter().chain(&late).map(|held| held.path.clone());
+
+    let executor = Executor::new(
+        &plan.root,
+        &context.known,
+        &context.classifier,
+        ExecutionOptions {
+            dry_run: mode.dry_run,
+            permanent: mode.permanent,
+            limit: mode.limit,
+            excludes,
+            include_hidden: context.settings.include_hidden,
+        },
+    )
+    .sparing(spared);
+    let mut report = executor.run(groups.iter());
+    report.failures.extend(late);
+    report
+}
+
 /// Show what a run would do without doing it.
 fn preview(
     context: &Context,
     plan: &CleanupPlan,
+    withheld: &[Failure],
     args: &CleanArgs,
     interactive: bool,
 ) -> Result<()> {
@@ -155,19 +248,17 @@ fn preview(
         return Ok(());
     }
 
-    let executor = Executor::new(
-        &plan.root,
-        &context.known,
-        &context.classifier,
-        ExecutionOptions {
+    let report = execute(
+        context,
+        plan,
+        &selected,
+        withheld,
+        ExecutionMode {
             dry_run: true,
             permanent: false,
             limit: CleanupSafety::Review,
-            excludes: ExcludeSet::new(&context.settings.exclude),
-            include_hidden: context.settings.include_hidden,
         },
     );
-    let report = executor.run(selected.iter().copied());
     context.emit(&terminal::execution_report(
         &report,
         &context.theme,
@@ -189,29 +280,31 @@ fn preview(
 fn run_json(
     context: &Context,
     plan: &CleanupPlan,
+    withheld: &[Failure],
     args: &CleanArgs,
     preview_only: bool,
 ) -> Result<()> {
     let selected = default_selection(plan, args)?;
     let dry_run = preview_only;
 
-    let executor = Executor::new(
-        &plan.root,
-        &context.known,
-        &context.classifier,
-        ExecutionOptions {
+    let limit = selected
+        .iter()
+        .map(|group| group.safety)
+        .max()
+        .unwrap_or(CleanupSafety::Safe);
+    let mut report = execute(
+        context,
+        plan,
+        &selected,
+        withheld,
+        ExecutionMode {
             dry_run,
             permanent: args.permanent,
-            limit: selected
-                .iter()
-                .map(|group| group.safety)
-                .max()
-                .unwrap_or(CleanupSafety::Safe),
-            excludes: ExcludeSet::new(&context.settings.exclude),
-            include_hidden: context.settings.include_hidden,
+            limit,
         },
     );
-    let report = executor.run(selected.iter().copied());
+    // The folders left out of `groups` are reported with the refusals.
+    report.failures.extend_from_slice(withheld);
     let document = json::clean_document(plan, dry_run, Some(&report));
     context.emit(&json::to_string(&document)?)
 }
@@ -392,6 +485,54 @@ fn confirm(context: &Context) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clap::Parser;
+
+    #[test]
+    fn an_excluded_file_that_appears_after_the_scan_still_holds_its_folder() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("project");
+        let target = root.join("target");
+        std::fs::create_dir_all(target.join("debug")).unwrap();
+        std::fs::write(root.join("Cargo.toml"), b"[package]\nname = \"p\"\n").unwrap();
+        std::fs::write(target.join("debug/app"), vec![0u8; 2048]).unwrap();
+        let config = temp.path().join("config.toml");
+        std::fs::write(&config, "exclude = [\"*.keepme\"]\n").unwrap();
+
+        let cli = crate::cli::Cli::try_parse_from([
+            "bloatrail".as_ref(),
+            "clean".as_ref(),
+            "--no-progress".as_ref(),
+            "--config".as_ref(),
+            config.as_os_str(),
+        ])
+        .unwrap();
+        let context = Context::new(&cli.global).unwrap();
+        let scan = context.scan(root).unwrap();
+        let mut plan = CleanupPlan::from_scan_with(&scan, context.settings.stale_days);
+        let excludes = ExcludeSet::new(&context.settings.exclude);
+        let withheld = withhold(&mut plan, &scan.tree, &excludes);
+        assert!(withheld.is_empty(), "nothing is excluded at scan time");
+        let selected: Vec<_> = plan.selectable().collect();
+        assert_eq!(selected.len(), 1);
+
+        std::fs::write(target.join("debug/late.keepme"), b"mine").unwrap();
+        let report = execute(
+            &context,
+            &plan,
+            &selected,
+            &withheld,
+            ExecutionMode {
+                dry_run: false,
+                permanent: true,
+                limit: CleanupSafety::Safe,
+            },
+        );
+
+        assert!(report.removed.is_empty());
+        assert_eq!(report.refused_count(), 1);
+        assert!(target.join("debug/app").exists());
+        assert!(target.join("debug/late.keepme").exists());
+    }
 
     #[test]
     fn an_absurd_range_is_rejected_rather_than_expanded() {

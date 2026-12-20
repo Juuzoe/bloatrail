@@ -2,6 +2,14 @@
 
 Notable changes to Bloatrail. Versions follow [semantic versioning](https://semver.org).
 
+## Unreleased
+
+### Cleanup
+
+- `bloatrail clean` keeps a folder that holds an excluded file, as the desktop
+  app does. The preview, the `--json` groups and the totals leave it out, and
+  the run reports why.
+
 ## 0.5.0
 
 ### Sizes and scanning

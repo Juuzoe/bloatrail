@@ -9,6 +9,7 @@
 //! Removal defaults to the platform trash. Permanent deletion exists but has to
 //! be asked for by name.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use crate::analysis::domain::CleanupSafety;
@@ -133,6 +134,7 @@ impl ExecutionOptions {
 pub struct Executor<'a> {
     guard: SafetyGuard<'a>,
     options: ExecutionOptions,
+    spared: HashSet<PathBuf>,
 }
 
 impl<'a> Executor<'a> {
@@ -147,7 +149,19 @@ impl<'a> Executor<'a> {
         Executor {
             guard: SafetyGuard::new(root, known, classifier, options.limit),
             options,
+            spared: HashSet::new(),
         }
+    }
+
+    /// Keep age-limited sweeps out of these directories.
+    ///
+    /// Meant for the folders [`withhold_excluded`] refused: a sweep of an
+    /// age-limited location around one would otherwise remove its old files
+    /// one by one.
+    #[must_use]
+    pub fn sparing(mut self, directories: impl IntoIterator<Item = PathBuf>) -> Self {
+        self.spared.extend(directories);
+        self
     }
 
     /// Execute every target in `groups`.
@@ -299,6 +313,9 @@ impl<'a> Executor<'a> {
                 }
 
                 if file_type.is_dir() {
+                    if self.spared.contains(&entry.path()) {
+                        continue;
+                    }
                     // The scan's own traversal policy. Bytes it declined to
                     // walk are in no total the user was shown, so deleting
                     // them here would act beyond the preview.

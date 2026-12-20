@@ -1028,3 +1028,132 @@ fn config_example_is_printed_and_describes_the_real_path() {
     assert!(path.status.success());
     assert!(stdout(&path).contains("config.toml"));
 }
+
+/// Give a file an age a sweep of temporary files will act on.
+fn make_old(path: &Path) {
+    let then = std::time::SystemTime::now() - std::time::Duration::from_secs(400 * 86_400);
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .and_then(|file| file.set_modified(then))
+        .expect("set the modification time");
+}
+
+#[test]
+fn clean_keeps_a_folder_holding_an_excluded_file() {
+    let absolute = |fixture: &Fixture| {
+        fixture
+            .join("api/target/debug/notes.keepme")
+            .to_string_lossy()
+            .into_owned()
+    };
+    // A name pattern from config.toml, then path patterns from the command line.
+    for case in ["config name", "relative path", "absolute path"] {
+        let fixture = Fixture::new();
+        fixture.rust_project("api", 8192);
+        fixture.rust_project("lib", 4096);
+        let kept = fixture.file("api/target/debug/notes.keepme", 100);
+        let built = fixture.join("api/target/debug/app");
+        let other = fixture.join("lib/target");
+        let state = Fixture::new();
+        let pattern = match case {
+            "config name" => {
+                state.write("config.toml", b"exclude = [\"*.keepme\"]\n");
+                None
+            }
+            "relative path" => Some("debug/notes.keepme".to_string()),
+            _ => Some(absolute(&fixture)),
+        };
+        let root = fixture.path().to_string_lossy().into_owned();
+        let clean = |flags: &[&str]| {
+            let mut args = vec!["clean", root.as_str(), "--no-progress"];
+            args.extend_from_slice(flags);
+            if let Some(pattern) = &pattern {
+                args.extend_from_slice(&["--exclude", pattern]);
+            }
+            let output = run(state.path(), &args);
+            assert!(output.status.success(), "{case}: {output:?}");
+            output
+        };
+        let intact = |step: &str| {
+            assert!(kept.exists(), "{case}: {step} took the excluded file");
+            assert!(built.exists(), "{case}: {step} emptied the folder");
+        };
+        let recoverable = format!(
+            "Potentially recoverable: {}",
+            bloatrail::units::ByteSize(4096)
+        );
+        let check_json = |document: &serde_json::Value| {
+            assert_eq!(document["recoverable"], 4096, "{case}");
+            assert_eq!(document["safe"], 4096, "{case}");
+            let listed = document["groups"].to_string();
+            assert!(!listed.contains("api"), "{case}: {listed}");
+            let removed = document["execution"]["removed"].as_array().unwrap();
+            assert_eq!(removed.len(), 1, "{case}: {removed:?}");
+            assert_eq!(document["execution"]["bytes_freed"], 4096, "{case}");
+            let failures = document["execution"]["failures"].as_array().unwrap();
+            assert_eq!(failures.len(), 1, "{case}: {failures:?}");
+            assert_eq!(failures[0]["refused"], true, "{case}");
+        };
+
+        for flags in [&[][..], &["--dry-run", "--all"]] {
+            let text = stdout(&clean(flags));
+            assert!(text.contains("Kept because of exclusions"), "{text}");
+            assert!(text.contains(&recoverable), "{case}: {text}");
+            assert!(text.contains("across 1 location."), "{case}: {text}");
+            intact("a preview");
+        }
+
+        check_json(&json(&clean(&["--json", "--all"])));
+        intact("a JSON preview");
+        check_json(&json(&clean(&["--json", "--all", "--yes", "--permanent"])));
+        intact("a real JSON run");
+        assert!(!other.exists(), "{case}: the unrelated folder is removed");
+
+        for select in [&["--all"][..], &["--safe"], &["--select", "1"]] {
+            fixture.file("lib/target/debug/app", 4096);
+            let text = stdout(&clean(&[select, &["--yes", "--permanent"]].concat()));
+            assert!(text.contains("Kept because of exclusions"), "{text}");
+            assert!(text.contains("across 1 location."), "{case}: {text}");
+            intact("a real run");
+            assert!(!other.exists(), "{case}: the unrelated folder is removed");
+        }
+    }
+}
+
+#[test]
+fn an_age_limited_sweep_stays_out_of_a_withheld_folder() {
+    let fixture = Fixture::new();
+    let loose = fixture.file("tmp/loose.dat", 1000);
+    let cached = fixture.file("tmp/__pycache__/module.pyc", 3000);
+    let kept = fixture.file("tmp/__pycache__/notes.keepme", 100);
+    for file in [&loose, &cached, &kept] {
+        make_old(file);
+    }
+    let state = Fixture::new();
+    let root = fixture.path().to_string_lossy().into_owned();
+    let flags = [
+        "clean",
+        &root,
+        "--no-progress",
+        "--all",
+        "--exclude",
+        "*.keepme",
+        "--json",
+    ];
+
+    let preview = json(&run(state.path(), &flags));
+    assert_eq!(preview["recoverable"], 1000, "{preview:#}");
+
+    let real = json(&run(
+        state.path(),
+        &[&flags[..], &["--yes", "--permanent"]].concat(),
+    ));
+    assert_eq!(real["execution"]["bytes_freed"], 1000, "{real:#}");
+    assert!(!loose.exists(), "the old file outside is swept");
+    assert!(
+        cached.exists(),
+        "the withheld folder keeps everything in it"
+    );
+    assert!(kept.exists());
+}

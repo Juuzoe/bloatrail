@@ -161,11 +161,16 @@ impl CleanupPlan {
             group.bytes = group.targets.iter().map(|target| target.bytes).sum();
         }
         self.groups.retain(|group| !group.targets.is_empty());
+        self.renumber();
+        self
+    }
+
+    /// Number the selectable groups afresh after some have been taken out.
+    pub(crate) fn renumber(&mut self) {
         for group in &mut self.groups {
             group.index = None;
         }
         number_groups(&mut self.groups);
-        self
     }
 
     /// Build a plan using the scanner's default age threshold.

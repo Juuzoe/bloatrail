@@ -10,7 +10,7 @@ use std::path::Path;
 
 use crate::analysis::domain::{Category, CleanupSafety, Detection};
 use crate::analysis::reclaim::{self, Reclaimable};
-use crate::cleanup::executor::ExecutionReport;
+use crate::cleanup::executor::{ExecutionReport, Failure};
 use crate::cleanup::planner::CleanupPlan;
 use crate::docker::{DockerResource, DockerStatus};
 use crate::doctor::{DoctorReport, Finding, Severity};
@@ -329,6 +329,28 @@ pub fn cleanup_report(plan: &CleanupPlan, theme: &Theme, known: &KnownPaths) -> 
         "Safe automatic cleanup:  {}",
         theme.safe(&plan.automatically_safe().to_string())
     );
+    out
+}
+
+/// Folders left out of the plan because removing them would take excluded
+/// entries with them.
+#[must_use]
+pub fn withheld_report(withheld: &[Failure], theme: &Theme, known: &KnownPaths) -> String {
+    let mut out = String::new();
+    let _ = writeln!(out);
+    let _ = writeln!(out, "{}", theme.heading("Kept because of exclusions"));
+    for failure in withheld {
+        let _ = writeln!(
+            out,
+            "  {} {}",
+            theme.review("!"),
+            theme.dim(&format!(
+                "{}: {}",
+                known.display(&failure.path),
+                failure.reason
+            ))
+        );
+    }
     out
 }
 
