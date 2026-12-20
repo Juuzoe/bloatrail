@@ -9,7 +9,9 @@
 use std::sync::Arc;
 
 use bloatrail::analysis::domain::{CleanupSafety, Detection};
+use bloatrail::cleanup::executor::ExecutionReport;
 use bloatrail::history::{self, Growth, Projection};
+use bloatrail::platform::KnownPaths;
 use bloatrail::scanner::tree::NodeId;
 use bloatrail::timefmt;
 use bloatrail::units::{format_count, ByteSize};
@@ -28,6 +30,9 @@ const TRASH_NAME: &str = if cfg!(target_os = "macos") {
 } else {
     "Recycle Bin"
 };
+
+/// Rows each list in a removal report shows before the rest are only counted.
+const REPORT_ROWS: usize = 14;
 
 // ---------------------------------------------------------------------------
 // Palette
@@ -801,20 +806,43 @@ fn group_row(app: &mut App, bundle: &Arc<Bundle>, index: usize, ui: &mut egui::U
     );
 }
 
-fn report_block(
-    report: &bloatrail::cleanup::executor::ExecutionReport,
-    bundle: &Bundle,
-    ui: &mut egui::Ui,
-) {
-    let dark = ui.visuals().dark_mode;
-    let heading = if report.dry_run {
+/// The heading over a removal report. It says items moved only when some did.
+fn report_heading(report: &ExecutionReport) -> String {
+    if report.dry_run {
         "Preview: nothing was changed".to_string()
+    } else if report.removed.is_empty() {
+        format!("Nothing was moved to the {TRASH_NAME}")
     } else {
         format!("Moved to {TRASH_NAME}")
-    };
-    ui.label(RichText::new(heading).strong());
+    }
+}
 
-    for removal in report.removed.iter().take(14) {
+/// The lines for what stayed behind: the refusals, then the failures, each
+/// list capped like the removals. `true` marks a line about a refusal.
+fn kept_lines(report: &ExecutionReport, known: &KnownPaths) -> Vec<(bool, String)> {
+    let mut lines = Vec::new();
+    for (refused, label, count) in [
+        (true, "Refused", report.refused_count()),
+        (false, "Failed", report.error_count()),
+    ] {
+        let list = report.failures.iter().filter(|f| f.refused == refused);
+        lines.extend(list.take(REPORT_ROWS).map(|failure| {
+            let path = known.display(&failure.path);
+            (refused, format!("{label}: {path} — {}", failure.reason))
+        }));
+        if count > REPORT_ROWS {
+            let more = count - REPORT_ROWS;
+            lines.push((refused, format!("… {more} more {}", label.to_lowercase())));
+        }
+    }
+    lines
+}
+
+fn report_block(report: &ExecutionReport, bundle: &Bundle, ui: &mut egui::Ui) {
+    let dark = ui.visuals().dark_mode;
+    ui.label(RichText::new(report_heading(report)).strong());
+
+    for removal in report.removed.iter().take(REPORT_ROWS) {
         ui.horizontal(|ui| {
             ui.add_space(8.0);
             ui.label(
@@ -829,19 +857,22 @@ fn report_block(
             });
         });
     }
-    if report.removed.len() > 14 {
-        ui.label(dim(ui, format!("… {} more", report.removed.len() - 14)));
+    if report.removed.len() > REPORT_ROWS {
+        let more = report.removed.len() - REPORT_ROWS;
+        ui.label(dim(ui, format!("… {more} more")));
     }
 
-    for failure in &report.failures {
+    for (refused, line) in kept_lines(report, &bundle.known) {
+        // The word at the start says which kind it is; the colour repeats it.
+        let safety = if refused {
+            CleanupSafety::Review
+        } else {
+            CleanupSafety::Dangerous
+        };
         ui.label(
-            RichText::new(format!(
-                "Refused: {} — {}",
-                bundle.known.display(&failure.path),
-                failure.reason
-            ))
-            .color(safety_color(CleanupSafety::Review, dark))
-            .small(),
+            RichText::new(line)
+                .color(safety_color(safety, dark))
+                .small(),
         );
     }
 
@@ -1482,5 +1513,64 @@ fn signed(delta: i64) -> String {
         format!("+{magnitude}")
     } else {
         format!("-{magnitude}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bloatrail::cleanup::executor::{Failure, Removal, RemovalMethod};
+
+    fn failure(name: &str, refused: bool) -> Failure {
+        Failure {
+            path: name.into(),
+            reason: "why".to_string(),
+            refused,
+        }
+    }
+
+    #[test]
+    fn the_heading_says_moved_only_when_something_moved() {
+        let mut report = ExecutionReport {
+            failures: vec![failure("locked", false)],
+            ..ExecutionReport::default()
+        };
+        assert_eq!(
+            report_heading(&report),
+            format!("Nothing was moved to the {TRASH_NAME}")
+        );
+
+        report.removed.push(Removal {
+            path: "gone".into(),
+            bytes: 1,
+            method: RemovalMethod::Trash,
+        });
+        assert_eq!(report_heading(&report), format!("Moved to {TRASH_NAME}"));
+
+        report.dry_run = true;
+        assert_eq!(report_heading(&report), "Preview: nothing was changed");
+    }
+
+    #[test]
+    fn refusals_and_failures_are_listed_apart_and_capped() {
+        let mut failures = Vec::new();
+        for n in 0..REPORT_ROWS + 3 {
+            failures.push(failure(&format!("locked{n}"), false));
+        }
+        failures.push(failure("kept", true));
+        let report = ExecutionReport {
+            failures,
+            ..ExecutionReport::default()
+        };
+
+        let lines = kept_lines(&report, &KnownPaths::empty());
+
+        assert_eq!(lines.len(), 1 + REPORT_ROWS + 1);
+        assert_eq!(lines[0], (true, "Refused: kept — why".to_string()));
+        assert_eq!(lines[1], (false, "Failed: locked0 — why".to_string()));
+        assert_eq!(
+            lines[REPORT_ROWS + 1],
+            (false, "… 3 more failed".to_string())
+        );
     }
 }

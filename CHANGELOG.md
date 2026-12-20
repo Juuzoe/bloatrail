@@ -10,6 +10,11 @@ Notable changes to Bloatrail. Versions follow [semantic versioning](https://semv
   app does. The preview, the `--json` groups and the totals leave it out, and
   the run reports why.
 
+### Desktop app
+
+- The removal report lists refusals and failures apart, and caps each list.
+  Its heading says items moved only when some did.
+
 ## 0.5.0
 
 ### Sizes and scanning
