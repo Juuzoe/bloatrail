@@ -18,9 +18,9 @@ use clap::Args;
 
 use crate::analysis::CleanupSafety;
 use crate::cleanup::executor::{
-    withhold_excluded, ExecutionOptions, ExecutionReport, Executor, Failure,
+    deduct_withheld, withhold_excluded, ExecutionOptions, ExecutionReport, Executor, Failure,
 };
-use crate::cleanup::planner::{CleanupGroup, CleanupPlan, TargetKind};
+use crate::cleanup::planner::{CleanupGroup, CleanupPlan};
 use crate::cli::Context;
 use crate::output::{json, terminal};
 use crate::pattern::ExcludeSet;
@@ -174,35 +174,7 @@ pub fn run(context: &Context, args: &CleanArgs) -> Result<()> {
 fn withhold(plan: &mut CleanupPlan, tree: &DirTree, excludes: &ExcludeSet) -> Vec<Failure> {
     let (groups, withheld) = withhold_excluded(std::mem::take(&mut plan.groups), excludes);
     plan.groups = groups;
-    if withheld.is_empty() {
-        return withheld;
-    }
-
-    for folder in &withheld {
-        let Some(id) = tree.find(&folder.path) else {
-            continue;
-        };
-        let total = &tree.node(id).total;
-        // How often the plan's sparse-file count included this folder.
-        let mut counted = 1;
-        for target in plan.groups.iter_mut().flat_map(|group| &mut group.targets) {
-            if matches!(target.kind, TargetKind::AgedFiles { .. })
-                && folder.path.starts_with(&target.path)
-            {
-                target.bytes = target.bytes.saturating_sub(total.stale_bytes);
-                counted += 1;
-            }
-        }
-        plan.sparse_files = plan
-            .sparse_files
-            .saturating_sub(total.sparse_files.saturating_mul(counted));
-    }
-    for group in &mut plan.groups {
-        group.targets.retain(|target| target.bytes > 0);
-        group.bytes = group.targets.iter().map(|target| target.bytes).sum();
-    }
-    plan.groups.retain(|group| !group.targets.is_empty());
-    plan.renumber();
+    deduct_withheld(plan, tree, &withheld);
     withheld
 }
 

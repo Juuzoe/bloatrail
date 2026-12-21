@@ -14,11 +14,12 @@ use std::path::{Path, PathBuf};
 
 use crate::analysis::domain::CleanupSafety;
 use crate::analysis::{sensitive, Classifier};
-use crate::cleanup::planner::{CleanupGroup, CleanupTarget, TargetKind};
+use crate::cleanup::planner::{CleanupGroup, CleanupPlan, CleanupTarget, TargetKind};
 use crate::cleanup::safety::SafetyGuard;
 use crate::error::{Error, Result};
 use crate::pattern::{ExcludeSet, Obstacle};
 use crate::platform::KnownPaths;
+use crate::scanner::tree::DirTree;
 use crate::scanner::CancelToken;
 
 /// Files an age-limited sweep moves to the trash in one call.
@@ -478,6 +479,45 @@ pub fn withhold_excluded(
         }
     }
     (kept, refused)
+}
+
+/// Finish taking `withheld` folders out of the figures of `plan`, once
+/// [`withhold_excluded`] has taken their targets out of its groups.
+///
+/// An age-limited location counted around such a folder loses the folder's old
+/// bytes, since its sweep leaves the folder alone. Emptied targets and groups
+/// are dropped, and the rest are re-totalled and renumbered. `tree` is the scan
+/// the plan was built from.
+pub fn deduct_withheld(plan: &mut CleanupPlan, tree: &DirTree, withheld: &[Failure]) {
+    if withheld.is_empty() {
+        return;
+    }
+
+    for folder in withheld {
+        let Some(id) = tree.find(&folder.path) else {
+            continue;
+        };
+        let total = &tree.node(id).total;
+        // How often the plan's sparse-file count included this folder.
+        let mut counted = 1;
+        for target in plan.groups.iter_mut().flat_map(|group| &mut group.targets) {
+            if matches!(target.kind, TargetKind::AgedFiles { .. })
+                && folder.path.starts_with(&target.path)
+            {
+                target.bytes = target.bytes.saturating_sub(total.stale_bytes);
+                counted += 1;
+            }
+        }
+        plan.sparse_files = plan
+            .sparse_files
+            .saturating_sub(total.sparse_files.saturating_mul(counted));
+    }
+    for group in &mut plan.groups {
+        group.targets.retain(|target| target.bytes > 0);
+        group.bytes = group.targets.iter().map(|target| target.bytes).sum();
+    }
+    plan.groups.retain(|group| !group.targets.is_empty());
+    plan.renumber();
 }
 
 /// What an age-limited sweep did, and what it deliberately did not do.

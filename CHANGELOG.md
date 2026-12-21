@@ -2,6 +2,17 @@
 
 Notable changes to Bloatrail. Versions follow [semantic versioning](https://semver.org).
 
+## Unreleased
+
+### Desktop app
+
+- The recoverable figures leave out refused folders, matching `bloatrail clean`.
+
+### Library
+
+- `cleanup::executor::deduct_withheld` takes withheld folders out of a plan's
+  figures.
+
 ## 0.5.1
 
 **Please update if you use exclusions.** In 0.5.0 and earlier, `bloatrail clean`

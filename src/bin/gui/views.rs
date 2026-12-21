@@ -622,8 +622,8 @@ fn cleanup(app: &mut App, bundle: &Arc<Bundle>, ui: &mut egui::Ui, ctx: &egui::C
                 ui,
                 format!(
                     "recoverable {}, safe without review {}",
-                    plan.recoverable(),
-                    plan.automatically_safe()
+                    bundle.counted.recoverable(),
+                    bundle.counted.automatically_safe()
                 ),
             ));
         });

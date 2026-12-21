@@ -14,7 +14,7 @@ use std::sync::Arc;
 use bloatrail::analysis::Classifier;
 use bloatrail::analysis::CleanupSafety;
 use bloatrail::cleanup::executor::{
-    withhold_excluded, ExecutionOptions, ExecutionReport, Executor,
+    deduct_withheld, withhold_excluded, ExecutionOptions, ExecutionReport, Executor, Failure,
 };
 use bloatrail::cleanup::planner::{CleanupGroup, CleanupPlan, TargetKind};
 use bloatrail::config::{self, Overrides, Settings};
@@ -22,7 +22,7 @@ use bloatrail::history::{self, Growth, Snapshot};
 use bloatrail::pattern::ExcludeSet;
 use bloatrail::platform::KnownPaths;
 use bloatrail::scanner::progress::Counters;
-use bloatrail::scanner::tree::NodeId;
+use bloatrail::scanner::tree::{DirTree, NodeId};
 use bloatrail::scanner::{self, CancelToken, ScanOptions, ScanResult};
 
 use crate::largest::{drop_removed_files, Removed};
@@ -59,6 +59,12 @@ pub struct Bundle {
     pub scan: ScanResult,
     /// The cleanup proposal built from it.
     pub plan: CleanupPlan,
+    /// `plan` without the refused folders: what the recoverable figures are
+    /// read from. The list still offers them, so a removal can say why they
+    /// stayed.
+    pub counted: CleanupPlan,
+    /// The folders a removal would refuse, as found when the scan finished.
+    refused: Vec<Failure>,
     /// The rows of the Largest view's directory list, ranked once here because
     /// ranking sorts every directory and the view is redrawn on every repaint.
     pub largest_directories: Vec<(NodeId, u64)>,
@@ -289,11 +295,19 @@ impl App {
                 .map(|scan| {
                     let plan = CleanupPlan::from_scan_with(&scan, settings.stale_days)
                         .without_excluded(&options.excludes);
-                    let growth = record_history(&scan, settings.stale_days);
+                    let refused = withhold_excluded(plan.groups.clone(), &options.excludes).1;
+                    let counted = counted_plan(&plan, &scan.tree, &refused);
+                    let mut growth = record_history(&scan, settings.stale_days);
+                    // A stopped scan's series ends with an earlier record.
+                    if !scan.cancelled {
+                        follow_plan(growth.as_mut(), &counted);
+                    }
                     let largest_directories = scan.largest_directories(LARGEST_DIRECTORIES);
                     Bundle {
                         scan,
                         plan,
+                        counted,
+                        refused,
                         largest_directories,
                         removed: Removed::default(),
                         known,
@@ -556,7 +570,12 @@ impl App {
         // handle, and the removal worker holds none, so this is the only one.
         if let Some(bundle) = Arc::get_mut(bundle) {
             let Bundle {
-                scan, plan, growth, ..
+                scan,
+                plan,
+                counted,
+                refused,
+                growth,
+                ..
             } = bundle;
             let stale_bytes = |path: &std::path::Path| {
                 scan.tree
@@ -564,21 +583,46 @@ impl App {
                     .map_or(0, |id| scan.tree.node(id).total.stale_bytes)
             };
             drop_removed_targets(plan, report, stale_bytes);
+            *counted = counted_plan(plan, &scan.tree, refused);
             // A stopped scan was not recorded, so the Growth view shows the
             // last recorded scan's figure, which stays as it was recorded.
             if !scan.cancelled {
-                follow_plan(growth.as_mut(), plan);
+                follow_plan(growth.as_mut(), counted);
             }
         }
     }
 }
 
+/// `plan` without the `refused` folders, totalled as `bloatrail clean` totals
+/// it.
+fn counted_plan(plan: &CleanupPlan, tree: &DirTree, refused: &[Failure]) -> CleanupPlan {
+    let mut counted = plan.clone();
+    // A folder that a removal has since taken is already out of the figures.
+    let listed: Vec<Failure> = refused
+        .iter()
+        .filter(|held| {
+            let mut targets = plan.groups.iter().flat_map(|group| &group.targets);
+            targets.any(|target| target.path == held.path)
+        })
+        .cloned()
+        .collect();
+    for group in &mut counted.groups {
+        group
+            .targets
+            .retain(|target| !listed.iter().any(|held| held.path == target.path));
+        group.bytes = group.targets.iter().map(|target| target.bytes).sum();
+    }
+    counted.groups.retain(|group| !group.targets.is_empty());
+    deduct_withheld(&mut counted, tree, &listed);
+    counted
+}
+
 /// Keep the Growth view's recoverable figure for this scan in step with the
-/// plan the Cleanup view offers.
+/// one the Cleanup view shows.
 ///
 /// The series ends with this scan, and the Growth view calls its figure what
 /// is recoverable "of what is here today", next to a button that opens the
-/// Cleanup view; once a removal has trimmed the plan, both must agree.
+/// Cleanup view, so both must agree. The recorded history is left as it is.
 fn follow_plan(growth: Option<&mut Growth>, plan: &CleanupPlan) {
     if let Some(growth) = growth {
         growth.reclaimable_now = Some(plan.recoverable().0);
@@ -780,7 +824,7 @@ fn configure_style(ctx: &egui::Context) {
 mod tests {
     use super::*;
     use bloatrail::analysis::domain::{Category, Confidence, Detection};
-    use bloatrail::cleanup::executor::{Failure, Removal, RemovalMethod};
+    use bloatrail::cleanup::executor::{Removal, RemovalMethod};
     use bloatrail::cleanup::planner::CleanupTarget;
 
     fn target(path: &str, bytes: u64, kind: TargetKind) -> CleanupTarget {
@@ -1073,9 +1117,13 @@ mod tests {
         let scan = scanner::scan(&options, &classifier, &known).unwrap();
         let plan = CleanupPlan::from_scan_with(&scan, settings.stale_days)
             .without_excluded(&options.excludes);
+        let refused = withhold_excluded(plan.groups.clone(), &options.excludes).1;
+        let counted = counted_plan(&plan, &scan.tree, &refused);
         let bundle = Bundle {
             scan,
             plan,
+            counted,
+            refused,
             largest_directories: Vec::new(),
             removed: Removed::default(),
             known,
@@ -1143,6 +1191,59 @@ mod tests {
             assert!(report.failures[0].path.ends_with("__pycache__"));
             assert!(report.failures[0].reason.contains("notes.keepme"));
         }
+    }
+
+    #[test]
+    fn a_refused_folder_is_left_out_of_the_recoverable_total() {
+        let temp = tempfile::tempdir().unwrap();
+        let then = std::time::SystemTime::now() - std::time::Duration::from_secs(400 * 86_400);
+        // `tmp` is age-limited and counts the refused folder inside it too.
+        for name in [
+            "tmp/loose.dat",
+            "tmp/__pycache__/m.pyc",
+            "tmp/__pycache__/notes.keepme",
+            "ok/__pycache__/m.pyc",
+        ] {
+            let path = temp.path().join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let file = std::fs::File::create(path).unwrap();
+            std::io::Write::write_all(&mut &file, &[0u8; 1000]).unwrap();
+            file.set_modified(then).unwrap();
+        }
+
+        let mut app = app_showing(temp.path(), "*.keepme");
+        let bundle = app.bundle().unwrap();
+        // The accepted folder and the loose file; the refused folder stays
+        // listed but is counted neither as itself nor as part of `tmp`.
+        assert_eq!(bundle.counted.recoverable().0, 2000);
+        assert_eq!(bundle.plan.recoverable().0, 4000);
+
+        // What `bloatrail clean` reports for the same scan.
+        let excludes = ExcludeSet::new(&bundle.settings.exclude);
+        let mut cli = bundle.plan.clone();
+        let (groups, withheld) = withhold_excluded(std::mem::take(&mut cli.groups), &excludes);
+        cli.groups = groups;
+        deduct_withheld(&mut cli, &bundle.scan.tree, &withheld);
+        assert_eq!(withheld.len(), 1);
+        assert_eq!(bundle.counted.recoverable(), cli.recoverable());
+        assert_eq!(
+            bundle.counted.automatically_safe(),
+            cli.automatically_safe()
+        );
+        drop(bundle);
+
+        // Removing the accepted folder leaves only the loose file to count.
+        let accepted = temp.path().join("ok").join("__pycache__");
+        app.drop_removed(&ExecutionReport {
+            removed: vec![Removal {
+                path: accepted,
+                bytes: 1000,
+                method: RemovalMethod::Trash,
+            }],
+            bytes_freed: 1000,
+            ..ExecutionReport::default()
+        });
+        assert_eq!(app.bundle().unwrap().counted.recoverable().0, 1000);
     }
 
     fn growth(reclaimable_now: u64) -> Growth {
