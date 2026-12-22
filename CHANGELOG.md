@@ -7,6 +7,7 @@ Notable changes to Bloatrail. Versions follow [semantic versioning](https://semv
 ### Desktop app
 
 - The recoverable figures leave out refused folders, matching `bloatrail clean`.
+- The removal report shows refusals above the list of removed files.
 
 ### Library
 

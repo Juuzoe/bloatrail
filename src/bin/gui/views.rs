@@ -692,7 +692,7 @@ fn cleanup(app: &mut App, bundle: &Arc<Bundle>, ui: &mut egui::Ui, ctx: &egui::C
             if let Some(report) = app.last_report.clone() {
                 ui.add_space(10.0);
                 ui.separator();
-                report_block(&report, bundle, ui);
+                report_block(&report, &bundle.known, ui);
             }
             ui.add_space(8.0);
         });
@@ -850,16 +850,39 @@ fn kept_lines(report: &ExecutionReport, known: &KnownPaths) -> Vec<(bool, String
     lines
 }
 
-fn report_block(report: &ExecutionReport, bundle: &Bundle, ui: &mut egui::Ui) {
+fn kept_rows(lines: Vec<(bool, String)>, ui: &mut egui::Ui) {
+    let dark = ui.visuals().dark_mode;
+    for (refused, line) in lines {
+        // The word at the start says which kind it is; the colour repeats it.
+        let safety = if refused {
+            CleanupSafety::Review
+        } else {
+            CleanupSafety::Dangerous
+        };
+        ui.label(
+            RichText::new(line)
+                .color(safety_color(safety, dark))
+                .small(),
+        );
+    }
+}
+
+fn report_block(report: &ExecutionReport, known: &KnownPaths, ui: &mut egui::Ui) {
     let dark = ui.visuals().dark_mode;
     ui.label(RichText::new(report_heading(report)).strong());
+
+    // Refusals go above the removals, where a long list cannot push them down.
+    let (refusals, failures): (Vec<_>, Vec<_>) = kept_lines(report, known)
+        .into_iter()
+        .partition(|(refused, _)| *refused);
+    kept_rows(refusals, ui);
 
     for removal in report.removed.iter().take(REPORT_ROWS) {
         ui.horizontal(|ui| {
             ui.add_space(8.0);
             ui.label(
                 mono(bloatrail::output::elide_start(
-                    &bundle.known.display(&removal.path),
+                    &known.display(&removal.path),
                     58,
                 ))
                 .small(),
@@ -874,19 +897,7 @@ fn report_block(report: &ExecutionReport, bundle: &Bundle, ui: &mut egui::Ui) {
         ui.label(dim(ui, format!("… {more} more")));
     }
 
-    for (refused, line) in kept_lines(report, &bundle.known) {
-        // The word at the start says which kind it is; the colour repeats it.
-        let safety = if refused {
-            CleanupSafety::Review
-        } else {
-            CleanupSafety::Dangerous
-        };
-        ui.label(
-            RichText::new(line)
-                .color(safety_color(safety, dark))
-                .small(),
-        );
-    }
+    kept_rows(failures, ui);
 
     if report.cancelled {
         ui.label(
@@ -1591,5 +1602,49 @@ mod tests {
             lines[REPORT_ROWS + 1],
             (false, "… 3 more failed".to_string())
         );
+    }
+
+    /// The text `report_block` draws, from the top of the report down.
+    fn drawn(report: &ExecutionReport) -> Vec<String> {
+        let mut output = egui::Context::default().run_ui(egui::RawInput::default(), |ui| {
+            report_block(report, &KnownPaths::empty(), ui);
+        });
+        // Nothing paints here, so the font texture is discarded on purpose.
+        output.textures_delta.clear();
+        let mut texts: Vec<(f32, String)> = output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) => Some((text.pos.y, text.galley.text().to_string())),
+                _ => None,
+            })
+            .collect();
+        texts.sort_by(|a, b| a.0.total_cmp(&b.0));
+        texts.into_iter().map(|(_, text)| text).collect()
+    }
+
+    #[test]
+    fn refusals_are_drawn_above_the_removed_files() {
+        let report = ExecutionReport {
+            removed: vec![Removal {
+                path: "gone".into(),
+                bytes: 1,
+                method: RemovalMethod::Trash,
+            }],
+            failures: vec![failure("locked", false), failure("kept", true)],
+            ..ExecutionReport::default()
+        };
+
+        let texts = drawn(&report);
+        let at = |wanted: &str| {
+            texts
+                .iter()
+                .position(|text| text == wanted)
+                .unwrap_or_else(|| panic!("`{wanted}` not drawn: {texts:?}"))
+        };
+
+        assert!(at(&report_heading(&report)) < at("Refused: kept — why"));
+        assert!(at("Refused: kept — why") < at("gone"));
+        assert!(at("gone") < at("Failed: locked — why"));
     }
 }
