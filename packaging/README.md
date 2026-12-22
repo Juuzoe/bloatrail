@@ -11,6 +11,21 @@ python packaging/update-manifests.py vX.Y.Z
 That reads `SHA256SUMS` from the published release and rewrites all of them.
 Run it after a release finishes, then commit the result.
 
+## Releasing
+
+Pushing a `vX.Y.Z` tag runs the release workflow. The release page shows the
+`## X.Y.Z` section of `CHANGELOG.md`, then the install text from
+`.github/release-body.md`, then GitHub's generated notes.
+
+Before tagging, give the changelog section its `## X.Y.Z` heading and preview the
+page text:
+
+```bash
+python .github/release-notes.py vX.Y.Z
+```
+
+The workflow stops before building if that section is missing or empty.
+
 ## Scoop (Windows)
 
 Scoop installs straight from a URL, so the manifest works without a bucket:

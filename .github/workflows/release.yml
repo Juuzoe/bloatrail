@@ -10,9 +10,10 @@ env:
 jobs:
   # A tag is public the moment it is pushed, so the cheapest check runs first:
   # a tag that disagrees with Cargo.toml would publish archives named after a
-  # version the binaries inside do not report.
+  # version the binaries inside do not report. The release page takes its notes
+  # from the changelog, so a missing section stops the run here too.
   check-version:
-    name: Tag matches Cargo.toml
+    name: Tag matches Cargo.toml and CHANGELOG.md
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -29,6 +30,10 @@ jobs:
             echo "::error::Tag $tag does not match version $manifest in Cargo.toml"
             exit 1
           fi
+      - name: Changelog has a section for the tag
+        env:
+          TAG: ${{ github.ref_name }}
+        run: python3 .github/release-notes.py "$TAG" > /dev/null
 
   # The archives come from the read-only build workflow, which the rehearsal
   # runs too, so what a tag publishes is what pull requests have been building
@@ -82,11 +87,16 @@ jobs:
       - name: Attach provenance bundle
         run: cp "${{ steps.attest.outputs.bundle-path }}" artifacts/provenance.sigstore.jsonl
 
+      - name: Write the release notes
+        env:
+          TAG: ${{ github.ref_name }}
+        run: python3 .github/release-notes.py "$TAG" > "$RUNNER_TEMP/release-notes.md"
+
       - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           files: artifacts/*
           generate_release_notes: true
-          body_path: .github/release-body.md
+          body_path: ${{ runner.temp }}/release-notes.md
           fail_on_unmatched_files: true
 
   crates-io:
