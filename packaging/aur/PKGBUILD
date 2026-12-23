@@ -1,6 +1,6 @@
 # Maintainer: Maksym Gavrylenko <192473075+Juuzoe@users.noreply.github.com>
 pkgname=bloatrail-bin
-pkgver=0.5.1
+pkgver=0.5.2
 pkgrel=1
 pkgdesc="Developer-aware disk analyser that explains what is safe to delete"
 arch=('x86_64' 'aarch64')
@@ -9,20 +9,20 @@ license=('MIT')
 provides=('bloatrail')
 conflicts=('bloatrail')
 
-source_x86_64=("https://github.com/Juuzoe/bloatrail/releases/download/v0.5.1/bloatrail-v0.5.1-x86_64-unknown-linux-musl.tar.gz")
-sha256sums_x86_64=('346cbee243341b1e53538dd8c98c2bbc8e38530a788a3b18462bcd0478876d77')
+source_x86_64=("https://github.com/Juuzoe/bloatrail/releases/download/v0.5.2/bloatrail-v0.5.2-x86_64-unknown-linux-musl.tar.gz")
+sha256sums_x86_64=('a759ba3355e1b6010dca3682863ddbe359fc35447fae211318a6551287a984c5')
 
-source_aarch64=("https://github.com/Juuzoe/bloatrail/releases/download/v0.5.1/bloatrail-v0.5.1-aarch64-unknown-linux-musl.tar.gz")
-sha256sums_aarch64=('fdc1dbfbe1a004d28de51ad247c64c54682abf99ef1d92df514cc13a8b29ebe8')
+source_aarch64=("https://github.com/Juuzoe/bloatrail/releases/download/v0.5.2/bloatrail-v0.5.2-aarch64-unknown-linux-musl.tar.gz")
+sha256sums_aarch64=('b691041277e373cf1ae8199933ec2d228180471ccf45b9052afa615ccdcc47b7')
 
 package() {
     # An `&&` one-liner would abort the build on x86_64, because makepkg runs
     # with `set -e` and a false test is a non-zero exit.
     local dir
     if [ "$CARCH" = "aarch64" ]; then
-        dir="bloatrail-v0.5.1-aarch64-unknown-linux-musl"
+        dir="bloatrail-v0.5.2-aarch64-unknown-linux-musl"
     else
-        dir="bloatrail-v0.5.1-x86_64-unknown-linux-musl"
+        dir="bloatrail-v0.5.2-x86_64-unknown-linux-musl"
     fi
 
     install -Dm755 "$srcdir/$dir/bloatrail" "$pkgdir/usr/bin/bloatrail"
