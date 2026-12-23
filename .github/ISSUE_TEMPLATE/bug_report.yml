@@ -32,7 +32,7 @@ body:
     attributes:
       label: Version
       description: The output of `bloatrail --version`.
-      placeholder: bloatrail 0.5.1
+      placeholder: bloatrail 0.5.2
     validations:
       required: true
 

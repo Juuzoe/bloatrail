@@ -2,10 +2,12 @@
 
 Notable changes to Bloatrail. Versions follow [semantic versioning](https://semver.org).
 
-## Unreleased
+## 0.5.2
 
 ### Cleanup
 
+- `bloatrail clean` stops with an error when Ctrl+C interrupts its scan, and
+  removes nothing. Earlier versions could go on to clean from a partial scan.
 - An age-limited folder with more than 4,096 entries in its top three levels has
   its old files removed. Earlier versions refused the whole folder.
 - An age-limited cleanup lists what it leaves behind, with the reason: sensitive
@@ -21,6 +23,12 @@ Notable changes to Bloatrail. Versions follow [semantic versioning](https://semv
 
 - `cleanup::executor::deduct_withheld` takes withheld folders out of a plan's
   figures.
+
+### Installing
+
+- `Cargo.lock` moves to current releases of five crates whose earlier versions
+  were withdrawn from crates.io.
+- `install.sh` retries its version lookup after a temporary network error.
 
 ## 0.5.1
 
