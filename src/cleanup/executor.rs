@@ -415,10 +415,7 @@ impl<'a> Executor<'a> {
                         );
                         continue;
                     }
-                    match self
-                        .guard
-                        .refuse_descent_below(&entry.path(), &name, above)
-                    {
+                    match self.guard.refuse_descent_below(&entry.path(), &name, above) {
                         Ok(markers) => stack.push((entry.path(), [markers, above[0]])),
                         Err(reason) => sweep.keep(entry.path(), &reason),
                     }
