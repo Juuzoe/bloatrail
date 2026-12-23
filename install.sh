@@ -100,7 +100,7 @@ shell_profile() {
 # address (an office NAT, a pool of CI runners) has spent them, so it is only
 # the fallback.
 latest_version() {
-    tag=$(curl -fsSIL -o /dev/null -w '%{url_effective}' \
+    tag=$(curl -fsSIL --retry 3 -o /dev/null -w '%{url_effective}' \
         "https://github.com/$REPO/releases/latest" 2>/dev/null |
         sed -n 's#^.*/releases/tag/\([^/?]*\).*$#\1#p')
     if [ -n "$tag" ]; then
