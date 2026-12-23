@@ -191,7 +191,7 @@ def write_pkgbuild(version: str, sums: dict[str, str]) -> Path:
     x64 = archive(version, "x86_64-unknown-linux-musl", "tar.gz")
     arm = arm_linux_archive(version, sums)
 
-    pkgbuild = f"""# Maintainer: Maksym Gavrylenko <mgavrylenko05@gmail.com>
+    pkgbuild = f"""# Maintainer: Maksym Gavrylenko <192473075+Juuzoe@users.noreply.github.com>
 pkgname=bloatrail-bin
 pkgver={number}
 pkgrel=1
