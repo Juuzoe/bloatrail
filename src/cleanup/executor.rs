@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use crate::analysis::domain::CleanupSafety;
 use crate::analysis::{sensitive, Classifier};
 use crate::cleanup::planner::{CleanupGroup, CleanupPlan, CleanupTarget, TargetKind};
-use crate::cleanup::safety::SafetyGuard;
+use crate::cleanup::safety::{read_markers, SafetyGuard};
 use crate::error::{Error, Result};
 use crate::pattern::{ExcludeSet, Obstacle};
 use crate::platform::KnownPaths;
@@ -330,77 +330,115 @@ impl<'a> Executor<'a> {
     /// This is the one target kind whose removals are not the path the
     /// [`SafetyGuard`] verified — the guard clears the container, and then
     /// this walks it live. Everything the walk meets is therefore re-checked
-    /// on its own account, and any subtree it declines to enter is reported
-    /// rather than passed over in silence.
+    /// on its own account, and whatever it leaves behind, other than files
+    /// newer than the threshold, is reported rather than passed over in
+    /// silence.
     fn remove_aged_files(&self, dir: &Path, days: u32) -> Result<AgedSweep> {
         let cutoff = std::time::SystemTime::now()
             .checked_sub(std::time::Duration::from_secs(u64::from(days) * 86_400))
             .ok_or_else(|| Error::refused(dir, "the age threshold is out of range"))?;
 
         let mut sweep = AgedSweep::default();
-        let mut stack = vec![dir.to_path_buf()];
+        // Each folder waiting its turn, with its own markers and its parent's.
+        let above = [
+            read_markers(dir),
+            dir.parent().map(read_markers).unwrap_or_default(),
+        ];
+        let mut stack = vec![(dir.to_path_buf(), above)];
         // Old files waiting to be removed together.
         let mut pending: Vec<(PathBuf, u64)> = Vec::new();
 
-        while let Some(current) = stack.pop() {
-            let Ok(entries) = std::fs::read_dir(&current) else {
-                continue;
+        while let Some((current, above)) = stack.pop() {
+            let entries = match std::fs::read_dir(&current) {
+                Ok(entries) => entries,
+                Err(error) => {
+                    sweep.unread(current, &error);
+                    continue;
+                }
             };
-            for entry in entries.flatten() {
+            for entry in entries {
                 if self.cancel.is_cancelled() {
                     sweep.stopped = true;
                     return Ok(sweep);
                 }
-                let Ok(file_type) = entry.file_type() else {
-                    continue;
+                let entry = match entry {
+                    Ok(entry) => entry,
+                    Err(error) => {
+                        sweep.unread(current.clone(), &error);
+                        break;
+                    }
                 };
-                let Ok(meta) = entry.metadata() else { continue };
+                let (file_type, meta) = match (entry.file_type(), entry.metadata()) {
+                    (Ok(file_type), Ok(meta)) => (file_type, meta),
+                    (Err(error), _) | (_, Err(error)) => {
+                        sweep.unread(entry.path(), &error);
+                        continue;
+                    }
+                };
+                // Whether this entry is old enough to have been removed.
+                let due = meta.modified().map(|modified| modified < cutoff);
+                let is_due = !matches!(due, Ok(false));
+
                 // Never follow a link or a junction: its target may be anywhere.
                 if file_type.is_symlink() || crate::platform::is_reparse_point(&meta) {
+                    if is_due {
+                        sweep.keep(entry.path(), "links and junctions are never touched");
+                    }
                     continue;
                 }
 
                 let raw_name = entry.file_name();
                 let name = raw_name.to_string_lossy();
 
+                // Already reported by whoever asked for it to be spared.
+                if file_type.is_dir() && self.spared.contains(&entry.path()) {
+                    continue;
+                }
+
                 // The scan never saw excluded paths, so they never appeared in
                 // the preview and must not be removed here either.
                 if self.options.excludes.excludes(&entry.path(), &name) {
+                    if file_type.is_dir() || is_due {
+                        sweep.keep(entry.path(), "it is excluded in the configuration");
+                    }
                     continue;
                 }
 
                 if file_type.is_dir() {
-                    if self.spared.contains(&entry.path()) {
-                        continue;
-                    }
                     // The scan's own traversal policy. Bytes it declined to
                     // walk are in no total the user was shown, so deleting
                     // them here would act beyond the preview.
                     if !self.options.include_hidden && is_hidden(&name) {
+                        sweep.keep(
+                            entry.path(),
+                            "it is hidden, and hidden folders are not included in this run",
+                        );
                         continue;
                     }
-                    if let Some(reason) = self.guard.refuse_descent(&entry.path(), &name) {
-                        sweep.preserved.push(Failure {
-                            path: entry.path(),
-                            reason: format!("left untouched: {reason}"),
-                            refused: true,
-                        });
-                        continue;
+                    match self
+                        .guard
+                        .refuse_descent_below(&entry.path(), &name, above)
+                    {
+                        Ok(markers) => stack.push((entry.path(), [markers, above[0]])),
+                        Err(reason) => sweep.keep(entry.path(), &reason),
                     }
-                    stack.push(entry.path());
-                    continue;
-                }
-                if !file_type.is_file() {
-                    continue;
-                }
-                if sensitive::classify(&name).is_some() {
                     continue;
                 }
 
-                let Ok(modified) = meta.modified() else {
+                match due {
+                    Ok(true) => {}
+                    Ok(false) => continue,
+                    Err(error) => {
+                        sweep.unread(entry.path(), &error);
+                        continue;
+                    }
+                }
+                if !file_type.is_file() {
+                    sweep.keep(entry.path(), "it is not a regular file");
                     continue;
-                };
-                if modified >= cutoff {
+                }
+                if let Some(kind) = sensitive::classify(&name) {
+                    sweep.keep(entry.path(), &format!("it {}", kind.describe()));
                     continue;
                 }
 
@@ -529,6 +567,24 @@ struct AgedSweep {
 }
 
 impl AgedSweep {
+    /// Report something the sweep chose to leave in place.
+    fn keep(&mut self, path: PathBuf, reason: &str) {
+        self.preserved.push(Failure {
+            path,
+            reason: format!("left untouched: {reason}"),
+            refused: true,
+        });
+    }
+
+    /// Report something the sweep could not look at.
+    fn unread(&mut self, path: PathBuf, error: &std::io::Error) {
+        self.preserved.push(Failure {
+            path,
+            reason: format!("it could not be read: {error}"),
+            refused: false,
+        });
+    }
+
     fn record(&mut self, outcomes: Vec<(PathBuf, Result<Removal>)>) {
         for (path, outcome) in outcomes {
             match outcome {

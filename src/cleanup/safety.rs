@@ -24,7 +24,8 @@ use crate::platform::KnownPaths;
 /// Depth of the shallow sensitive-content scan for lower-confidence targets.
 const SENSITIVE_SCAN_DEPTH: usize = 3;
 
-/// Entries examined by the shallow scan before it gives up and refuses.
+/// Entries the shallow scan examines in a folder that would be removed whole,
+/// before it gives up and refuses. Age-limited folders have no such limit.
 const SENSITIVE_SCAN_BUDGET: usize = 4_096;
 
 /// Validates targets immediately before removal.
@@ -191,22 +192,47 @@ impl<'a> SafetyGuard<'a> {
     /// things every other part of Bloatrail promises never to touch.
     #[must_use]
     pub fn refuse_descent(&self, path: &Path, name: &str) -> Option<String> {
+        let parent = path.parent();
+        let above = [
+            parent.map(read_markers).unwrap_or_default(),
+            parent
+                .and_then(Path::parent)
+                .map(read_markers)
+                .unwrap_or_default(),
+        ];
+        self.refuse_descent_below(path, name, above).err()
+    }
+
+    /// [`SafetyGuard::refuse_descent`] for a caller that already holds the
+    /// markers of the parent and grandparent, in that order. `Ok` returns the
+    /// markers of `path` itself.
+    ///
+    /// The sweep passes them down as it goes. Reading them afresh would list a
+    /// folder once for each of its subfolders, which grows with the square of
+    /// their number.
+    pub(crate) fn refuse_descent_below(
+        &self,
+        path: &Path,
+        name: &str,
+        above: [Markers; 2],
+    ) -> std::result::Result<Markers, String> {
         // Version-control metadata, by name and before anything else. This is
         // the case that corrupts a repository rather than merely losing a
         // file, and it must not depend on a detector firing.
         if matches!(name, ".git" | ".hg" | ".svn" | ".jj" | "_darcs" | "CVS") {
-            return Some(format!("`{name}` holds version-control history"));
+            return Err(format!("`{name}` holds version-control history"));
         }
         if sensitive::is_protected_directory(name) {
-            return Some(format!("`{name}` is a credential directory"));
+            return Err(format!("`{name}` is a credential directory"));
         }
 
         // A directory carrying its own classification that forbids deletion —
         // `.git` reached by detection rather than by name, a nested VM image
         // store, anything a detector marked NeverDelete or Dangerous.
-        if let Some(detection) = self.classify_live(path, name) {
+        let markers = read_markers(path);
+        if let Some(detection) = self.classify_with(path, name, markers, above) {
             if !detection.cleanup.is_deletable() {
-                return Some(format!(
+                return Err(format!(
                     "`{name}` is classified {}",
                     detection.cleanup.label()
                 ));
@@ -216,15 +242,33 @@ impl<'a> SafetyGuard<'a> {
         // A project root. Nobody who asks Bloatrail to remove files older than
         // ninety days from `Downloads` means "and also prune the source tree
         // of the repository I unpacked in there last spring".
-        if read_markers(path).intersects(Markers::PROJECT_ROOT) {
-            return Some(format!("`{name}` looks like a project directory"));
+        if markers.intersects(Markers::PROJECT_ROOT) {
+            return Err(format!("`{name}` looks like a project directory"));
         }
 
-        None
+        Ok(markers)
     }
 
     /// Classify a live directory, or `None` when no rule matches.
     fn classify_live(&self, path: &Path, name: &str) -> Option<Detection> {
+        let parent = path.parent();
+        let above = [
+            parent.map(read_markers).unwrap_or_default(),
+            parent
+                .and_then(Path::parent)
+                .map(read_markers)
+                .unwrap_or_default(),
+        ];
+        self.classify_with(path, name, read_markers(path), above)
+    }
+
+    fn classify_with(
+        &self,
+        path: &Path,
+        name: &str,
+        markers: Markers,
+        [parent_markers, grandparent_markers]: [Markers; 2],
+    ) -> Option<Detection> {
         let parent = path.parent();
         let lowered = name.to_lowercase();
         let ctx = DirContext {
@@ -232,12 +276,9 @@ impl<'a> SafetyGuard<'a> {
             name,
             name_lower: &lowered,
             parent_name: parent.and_then(Path::file_name).and_then(|n| n.to_str()),
-            markers: read_markers(path),
-            parent_markers: parent.map(read_markers).unwrap_or_default(),
-            grandparent_markers: parent
-                .and_then(Path::parent)
-                .map(read_markers)
-                .unwrap_or_default(),
+            markers,
+            parent_markers,
+            grandparent_markers,
             // Depth only affects the generic low-confidence rules, which refuse
             // to fire at the root of a scan; any non-zero value is correct here.
             depth: 1,
@@ -308,7 +349,21 @@ impl<'a> SafetyGuard<'a> {
             return Ok(());
         }
 
-        let mut budget = SENSITIVE_SCAN_BUDGET;
+        // An age-limited folder is searched in full, however many entries it
+        // has: these are the folders that grow large, and refusing them left
+        // them never cleaned.
+        //
+        // Time: one listing of the top levels, opening no files. The sweep
+        // that follows lists the same folders again, so this stays in
+        // proportion to work already being done. Memory: file entries are
+        // dropped as they are read, and only the paths of subfolders waiting
+        // their turn are held. The sweep then checks each file's age and name
+        // before removing it, holding a bounded batch of files at a time; its
+        // report grows by one record for each file removed or kept.
+        let mut budget = match target.kind {
+            TargetKind::AgedFiles { .. } => usize::MAX,
+            TargetKind::Directory | TargetKind::External => SENSITIVE_SCAN_BUDGET,
+        };
         match scan_for_sensitive(&target.path, SENSITIVE_SCAN_DEPTH, &mut budget) {
             SensitiveScan::Clean => Ok(()),
             SensitiveScan::Found { path, reason } => Err(Error::refused(
@@ -378,7 +433,7 @@ fn scan_for_sensitive(dir: &Path, depth: usize, budget: &mut usize) -> Sensitive
     SensitiveScan::Clean
 }
 
-fn read_markers(path: &Path) -> Markers {
+pub(crate) fn read_markers(path: &Path) -> Markers {
     let mut markers = Markers::empty();
     let Ok(entries) = std::fs::read_dir(path) else {
         return markers;

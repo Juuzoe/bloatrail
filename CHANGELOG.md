@@ -4,6 +4,14 @@ Notable changes to Bloatrail. Versions follow [semantic versioning](https://semv
 
 ## Unreleased
 
+### Cleanup
+
+- An age-limited folder with more than 4,096 entries in its top three levels has
+  its old files removed. Earlier versions refused the whole folder.
+- An age-limited cleanup lists what it leaves behind, with the reason: sensitive
+  files, links, hidden or excluded entries and anything it cannot read. Files
+  newer than the age limit are not listed.
+
 ### Desktop app
 
 - The recoverable figures leave out refused folders, matching `bloatrail clean`.

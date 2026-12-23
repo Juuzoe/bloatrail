@@ -614,6 +614,11 @@ The guarantees behind that flow:
 - **Anything below `High` confidence is searched for secrets first.** A `Review`
   directory holding a `.pem`, `.env`, wallet or database file is refused, with
   the reason printed.
+- **Large age-limited folders are cleaned.** The search for secrets covers the
+  top three levels of an age-limited folder however many entries they hold. A
+  folder removed whole is refused when that search passes 4,096 entries.
+- **An age-limited cleanup lists what it keeps.** Each old or unreadable item
+  left in place, and each folder it stays out of, appears with its reason.
 
 Bloatrail never removes user documents, source code, `.git` directories,
 databases, credentials, SSH keys, unknown files, or arbitrary project folders.

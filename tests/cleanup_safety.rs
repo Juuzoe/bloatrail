@@ -664,6 +664,109 @@ fn an_age_limited_sweep_refuses_git_even_when_hidden_directories_are_included() 
     );
 }
 
+/// Fill `logs/` with more entries than the whole-folder search limit of 4,096,
+/// alternating old and new files, and return the target for it.
+fn large_aged_target(fixture: &Fixture) -> CleanupTarget {
+    for n in 0..4_200 {
+        let file = fixture.file(&format!("logs/{n}.log"), 1);
+        if n % 2 == 0 {
+            make_old(&file, 200);
+        }
+    }
+    CleanupTarget {
+        path: fixture.join("logs"),
+        bytes: 2_100,
+        files: 0,
+        kind: TargetKind::AgedFiles { days: 90 },
+        confidence: bloatrail::analysis::Confidence::Medium,
+        detection: support::detection_for(&fixture.scan(), "logs")
+            .expect("logs detection")
+            .clone(),
+    }
+}
+
+#[test]
+fn a_large_age_limited_folder_is_cleaned_and_what_stays_is_reported() {
+    let fixture = Fixture::new();
+    // Deeper than the whole-folder search, so only the sweep meets these.
+    let old_secret = fixture.file("logs/a/b/c/.env", 8);
+    let new_secret = fixture.file("logs/a/b/c/.env.local", 8);
+    let old_deep = fixture.file("logs/a/b/c/old.log", 8);
+    let new_deep = fixture.file("logs/a/b/c/new.log", 8);
+    let hidden = fixture.file("logs/.archive/old.log", 8);
+    let project = fixture.file("logs/clone/main.rs", 8);
+    fixture.write("logs/clone/Cargo.toml", b"[package]\nname=\"clone\"\n");
+    for file in [&old_secret, &old_deep, &hidden, &project] {
+        make_old(file, 200);
+    }
+    let target = large_aged_target(&fixture);
+
+    let known = KnownPaths::empty();
+    let classifier = Classifier::with_default_detectors();
+    let executor = executor(
+        fixture.path(),
+        &known,
+        &classifier,
+        false,
+        CleanupSafety::Review,
+    );
+    let group = support::group_of(target);
+    let report = executor.run(std::iter::once(&group));
+
+    assert_eq!(report.removed.len(), 2_101);
+    for n in 0..4_200 {
+        let exists = fixture.join(&format!("logs/{n}.log")).exists();
+        assert_eq!(exists, n % 2 == 1, "{n}.log");
+    }
+    assert!(!old_deep.exists());
+    for kept in [&old_secret, &new_secret, &new_deep, &hidden, &project] {
+        assert!(kept.exists(), "`{}` must survive", kept.display());
+    }
+
+    let mut reported: Vec<_> = report
+        .failures
+        .iter()
+        .map(|failure| failure.path.clone())
+        .collect();
+    reported.sort();
+    let mut expected = vec![
+        fixture.join("logs/.archive"),
+        fixture.join("logs/a/b/c/.env"),
+        fixture.join("logs/clone"),
+    ];
+    expected.sort();
+    assert_eq!(reported, expected);
+    assert_eq!(report.refused_count(), 3);
+}
+
+#[test]
+fn a_large_age_limited_folder_holding_a_secret_near_the_top_is_left_whole() {
+    let fixture = Fixture::new();
+    fixture.file("logs/a/server.pem", 8);
+    let target = large_aged_target(&fixture);
+
+    let known = KnownPaths::empty();
+    let classifier = Classifier::with_default_detectors();
+    let executor = executor(
+        fixture.path(),
+        &known,
+        &classifier,
+        false,
+        CleanupSafety::Review,
+    );
+    let group = support::group_of(target);
+    let report = executor.run(std::iter::once(&group));
+
+    assert!(report.removed.is_empty());
+    assert_eq!(report.refused_count(), 1);
+    assert!(
+        report.failures[0].reason.contains("server.pem"),
+        "{}",
+        report.failures[0].reason
+    );
+    assert!(fixture.join("logs/0.log").exists());
+}
+
 #[test]
 fn an_age_limited_dry_run_still_removes_nothing() {
     let fixture = Fixture::new();
