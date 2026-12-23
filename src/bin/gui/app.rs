@@ -1230,10 +1230,12 @@ mod tests {
             bundle.counted.automatically_safe(),
             cli.automatically_safe()
         );
+        // The scan resolves its root, so on macOS and on a runner with a short
+        // temp path the folder it lists is spelled differently from `temp`.
+        let accepted = bundle.plan.root.join("ok").join("__pycache__");
         drop(bundle);
 
         // Removing the accepted folder leaves only the loose file to count.
-        let accepted = temp.path().join("ok").join("__pycache__");
         app.drop_removed(&ExecutionReport {
             removed: vec![Removal {
                 path: accepted,
@@ -1244,6 +1246,126 @@ mod tests {
             ..ExecutionReport::default()
         });
         assert_eq!(app.bundle().unwrap().counted.recoverable().0, 1000);
+    }
+
+    /// Draw one frame of the whole app without opening a window. Returns each
+    /// piece of text drawn and the middle of where it was drawn.
+    fn frame(
+        app: &mut App,
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+    ) -> Vec<(String, egui::Pos2)> {
+        let mut host = eframe::Frame::_new_kittest();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1000.0, 640.0),
+            )),
+            events,
+            ..egui::RawInput::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            let ctx = ui.ctx().clone();
+            eframe::App::logic(app, &ctx, &mut host);
+            eframe::App::ui(app, ui, &mut host);
+        });
+        // Nothing paints here, so the font texture is discarded on purpose.
+        output.textures_delta.clear();
+        output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) => Some((
+                    text.galley.text().to_string(),
+                    text.visual_bounding_rect().center(),
+                )),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn shows(texts: &[(String, egui::Pos2)], wanted: &str) -> bool {
+        texts.iter().any(|(text, _)| text == wanted)
+    }
+
+    /// Press and release the mouse over the one button labelled `label`.
+    fn click(app: &mut App, ctx: &egui::Context, label: &str) {
+        let texts = frame(app, ctx, Vec::new());
+        let found: Vec<_> = texts.iter().filter(|(text, _)| text == label).collect();
+        assert_eq!(found.len(), 1, "`{label}` in {texts:?}");
+        let pos = found[0].1;
+        frame(app, ctx, vec![egui::Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            let button = egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame(app, ctx, vec![button]);
+        }
+    }
+
+    #[test]
+    fn clicking_cancel_stops_a_removal_and_the_report_says_so() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("ok/__pycache__/m.pyc");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, [0u8; 1000]).unwrap();
+
+        let ctx = egui::Context::default();
+        configure_style(&ctx);
+        let mut app = app_showing(temp.path(), "*.keepme");
+        assert!(!shows(&frame(&mut app, &ctx, Vec::new()), "Cancel"));
+
+        // The preview runs from its button to the report on screen.
+        click(&mut app, &ctx, "Select safe");
+        assert_eq!(app.selected_groups.len(), 1);
+        click(&mut app, &ctx, "Preview");
+        let started = std::time::Instant::now();
+        while app.last_report.is_none() {
+            assert!(started.elapsed().as_secs() < 60, "no report arrived");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            app.poll();
+        }
+        let texts = frame(&mut app, &ctx, Vec::new());
+        assert!(shows(&texts, "Preview: nothing was changed"), "{texts:?}");
+
+        // A removal this small ends before a click could land, so the running
+        // state is set by hand and the executor starts after the click.
+        app.last_report = None;
+        app.cleaning = true;
+        app.removal_cancel = CancelToken::new();
+        assert!(shows(&frame(&mut app, &ctx, Vec::new()), "Working…"));
+        click(&mut app, &ctx, "Cancel");
+        assert!(app.stop_requested());
+        assert!(shows(&frame(&mut app, &ctx, Vec::new()), "Stopping…"));
+
+        let bundle = app.bundle().unwrap();
+        let known = KnownPaths::discover();
+        let classifier = Classifier::with_default_detectors();
+        let options = ExecutionOptions {
+            dry_run: false,
+            permanent: false,
+            limit: CleanupSafety::Review,
+            excludes: ExcludeSet::new(&bundle.settings.exclude),
+            include_hidden: bundle.settings.include_hidden,
+        };
+        let report = Executor::new(&bundle.plan.root, &known, &classifier, options)
+            .cancelled_by(app.removal_cancel.clone())
+            .run(bundle.plan.groups.iter());
+        app.tx
+            .send(Msg::CleanFinished(Box::new(report)))
+            .unwrap_or_else(|_| panic!("the app dropped its channel"));
+
+        let texts = frame(&mut app, &ctx, Vec::new());
+        assert!(!app.cleaning);
+        assert!(
+            shows(&texts, "Stopped on request: the rest was left in place."),
+            "{texts:?}"
+        );
+        assert!(!shows(&texts, "Cancel"), "{texts:?}");
+        assert!(file.exists());
     }
 
     fn growth(reclaimable_now: u64) -> Growth {
