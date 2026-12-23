@@ -1578,7 +1578,7 @@ mod tests {
         assert_eq!(report_heading(&report), format!("Moved to {TRASH_NAME}"));
 
         report.dry_run = true;
-        assert_eq!(report_heading(&report), "Preview: this is wrong on purpose");
+        assert_eq!(report_heading(&report), "Preview: nothing was changed");
     }
 
     #[test]
