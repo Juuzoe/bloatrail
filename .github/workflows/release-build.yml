@@ -96,6 +96,32 @@ jobs:
         if: matrix.gui
         run: cargo build --release --locked --target ${{ matrix.target }} --features gui
 
+      # A clean Windows has no Visual C++ runtime, so a program that imports
+      # it exits before `main`. `.cargo/config.toml` links it in; this stops
+      # the build if a dependency or a flag brings the import back. dumpbin
+      # reads both architectures and lists delay-loaded DLLs too.
+      - name: Check the C runtime is linked in
+        if: contains(matrix.target, 'windows-msvc')
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $dumpbin = & $vswhere -latest -products * -find 'VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe' |
+            Select-Object -Last 1
+          if (-not $dumpbin) { throw 'dumpbin.exe was not found' }
+          foreach ($program in 'bloatrail.exe', 'bloatrail-gui.exe') {
+            $path = "target/${{ matrix.target }}/release/$program"
+            $output = & $dumpbin /nologo /dependents $path
+            if ($LASTEXITCODE -ne 0) { throw "dumpbin could not read $path" }
+            $imports = @($output | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '^\S+\.dll$' })
+            Write-Host "${program}: $($imports -join ', ')"
+            # Every Windows program imports kernel32, so its absence means the
+            # listing was not understood.
+            if ($imports -notcontains 'KERNEL32.dll') { throw "no import list found for $program" }
+            $runtime = @($imports | Where-Object { $_ -match '^(VCRUNTIME|MSVCP|api-ms-win-crt|ucrtbase)' })
+            if ($runtime) { throw "$program needs the C runtime: $($runtime -join ', ')" }
+          }
+
       - name: Package (tar.gz)
         if: matrix.archive == 'tar.gz'
         env:

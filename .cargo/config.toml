@@ -1,0 +1,9 @@
+# Link the C runtime into the Windows programs. Otherwise they need
+# VCRUNTIME140.dll, which a clean Windows does not have, and exit with
+# 0xC0000135 before `main`. Cargo reads this file for builds inside the
+# repository, which is where the release archives come from.
+#
+# A RUSTFLAGS environment variable replaces these flags, so the release build
+# must not set one. It checks the imports of what it built.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]
