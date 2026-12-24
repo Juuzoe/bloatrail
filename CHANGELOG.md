@@ -2,6 +2,13 @@
 
 Notable changes to Bloatrail. Versions follow [semantic versioning](https://semver.org).
 
+## 0.5.3
+
+### Installing
+
+- The Windows programs start on PCs that lack the Microsoft Visual C++ runtime.
+  Earlier versions closed at once there with error 0xC0000135.
+
 ## 0.5.2
 
 ### Cleanup
